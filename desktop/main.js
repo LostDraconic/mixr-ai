@@ -95,6 +95,14 @@ async function createWindow() {
   ses.setPermissionCheckHandler((wc, permission, origin) => allowed.has(permission) && local(origin || wc?.getURL()));
   ses.setDevicePermissionHandler((d) => local(d.origin));
   win.once('ready-to-show', () => { win.maximize(); win.show(); });
+  // crash diagnostics: record why a renderer/helper process died, and recover the window instead of leaving it blank
+  const crashLog = (msg) => { try { fs.appendFileSync(path.join(app.getPath('userData'), 'crash.log'), `${new Date().toISOString()} ${msg}\n`); } catch {} };
+  win.webContents.on('render-process-gone', (_e, d) => {
+    crashLog(`renderer gone: ${d.reason} (exit ${d.exitCode})`);
+    if (!quitting && d.reason !== 'clean-exit') setTimeout(() => { if (win && !win.isDestroyed()) win.webContents.reload(); }, 500);
+  });
+  win.webContents.on('unresponsive', () => crashLog('renderer unresponsive'));
+  win.on('closed', () => crashLog('window closed'));
   await win.loadFile(path.join(__dirname, 'loading.html'));
 
   // external links open in the normal browser; exports (WAV/MP3) get a native Save dialog
@@ -116,6 +124,12 @@ async function createWindow() {
   }
 }
 
+app.on('child-process-gone', (_e, d) => {
+  try { fs.appendFileSync(path.join(app.getPath('userData'), 'crash.log'), `${new Date().toISOString()} child gone: ${d.type} ${d.serviceName || ''} ${d.reason} (exit ${d.exitCode})\n`); } catch {}
+});
+process.on('uncaughtException', (e) => {
+  try { fs.appendFileSync(path.join(app.getPath('userData'), 'crash.log'), `${new Date().toISOString()} main exception: ${e.stack || e}\n`); } catch {}
+});
 app.whenReady().then(createWindow);
 app.on('before-quit', () => { quitting = true; stopBackend(); });
 app.on('window-all-closed', () => { quitting = true; stopBackend(); app.quit(); });

@@ -11,6 +11,10 @@ Everything you hear comes from one deterministic DSP engine. The "AI" consists o
 (librosa, Demucs) plus a planner that scores candidate transitions. No language model is involved, and nothing is
 faked with animations.
 
+**Website and public download:** https://lostdraconic.github.io. The site source is in `website/` and is published
+to the public repo `LostDraconic/LostDraconic.github.io` by `scripts\publish-website.ps1`. Pass `-Release <version>`
+to also upload a new installer as a GitHub release. This repository, with the app source, stays private.
+
 ---
 
 ## Desktop app (.exe)

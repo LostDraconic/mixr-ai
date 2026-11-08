@@ -184,9 +184,9 @@ function buildDrop(p: Pair, s: PlannerSettings, cut: number, inPos: number, buil
     events.push({ beat: C - 4, role: 'out', kind: 'loop', start: src, beats: 1 }, { beat: C - 2, role: 'out', kind: 'loop', start: src, beats: 0.5 }, { beat: C, role: 'out', kind: 'loopOff' });
   }
   return {
-    technique: 'buildDrop', name: 'Build-Up â†’ Drop Switch', outStart, inStart: inPos, entryBeat: C, pivotBeat: C,
+    technique: 'buildDrop', name: 'Build-Up → Drop Switch', outStart, inStart: inPos, entryBeat: C, pivotBeat: C,
     lengthBeats: C + 4 * B, tempo: tempoAtCut(p, C, s), lanes: l, events, echoBeats: 0.75, needsStems: [], overlap: [C, C],
-    notes: [`${buildBars}-bar build with a rising high-pass${s.autoFx ? ', noise riser and reverb throw' : ''}${roll ? ' and a 1 â†’ Â½-beat roll' : ''}; the next track's drop hits exactly on the phrase downbeat`],
+    notes: [`${buildBars}-bar build with a rising high-pass${s.autoFx ? ', noise riser and reverb throw' : ''}${roll ? ' and a 1 → ½-beat roll' : ''}; the next track's drop hits exactly on the phrase downbeat`],
   };
 }
 
@@ -228,11 +228,11 @@ function buildRoll(p: Pair, s: PlannerSettings, cut: number, inPos: number, size
   lane(l, 'out.filter', [{ beat: 0, v: 0 }, { beat: Math.max(0, starts[0]), v: 0 }, { beat: C, v: 0.5, curve: 'ease' }]);
   if (s.autoFx) lane(l, 'riser', [{ beat: Math.max(0, starts[0]), v: 0 }, { beat: C, v: 0.7 * s.intensity, curve: 'ease' }, { beat: C + 0.05, v: 0, curve: 'step' }]);
   lane(l, 'xfade', [{ beat: 0, v: 0 }, { beat: C, v: 1, curve: 'step' }]);
-  const fmt = (x: number) => (x === 0.5 ? 'Â½' : String(x));
+  const fmt = (x: number) => (x === 0.5 ? '½' : String(x));
   return {
     technique: 'loopRoll', name: 'Loop Roll Into Drop', outStart, inStart: inPos, entryBeat: C, pivotBeat: C, lengthBeats: C + 2 * B,
     tempo: tempoAtCut(p, C, s), lanes: l, events, echoBeats: 0.5, needsStems: [], overlap: [C, C],
-    notes: [`loop roll ${sizes.map(fmt).join(' â†’ ')} beats with a high-pass sweep, released straight into the next track`],
+    notes: [`loop roll ${sizes.map(fmt).join(' → ')} beats with a high-pass sweep, released straight into the next track`],
   };
 }
 
@@ -321,11 +321,11 @@ function score(p: Pair, b: Built, input: PlanInput): { total: number; br: ScoreB
   const tRaw = tempoScore(p.master, p.inBpm, st.maxStretch);
   const tempo = overlapping || p.lockable ? tRaw : 0.75 + 0.25 * tRaw;
   const pct = ((p.inBpm / p.master - 1) * 100);
-  reasons.push(`${p.master.toFixed(1)} â†’ ${(bb.bpm ?? 0).toFixed(1)} BPM${tm.mult !== 1 ? ` (${tm.mult === 2 ? 'double' : 'half'}-time)` : ''}: ${p.lockable && (overlapping || s.autoTempo) ? `phase-locked, ${pct >= 0 ? '+' : ''}${pct.toFixed(1)}% tempo glide` : 'tempo jump on the cut'}`);
+  reasons.push(`${p.master.toFixed(1)} → ${(bb.bpm ?? 0).toFixed(1)} BPM${tm.mult !== 1 ? ` (${tm.mult === 2 ? 'double' : 'half'}-time)` : ''}: ${p.lockable && (overlapping || s.autoTempo) ? `phase-locked, ${pct >= 0 ? '+' : ''}${pct.toFixed(1)}% tempo glide` : 'tempo jump on the cut'}`);
 
   const h = harmonicScore(a.key?.camelot, bb.key?.camelot);
   const harmonic = overlapping ? h : 0.6 + 0.4 * h;
-  reasons.push(`${a.key?.camelot ?? '?'} â†’ ${bb.key?.camelot ?? '?'}: ${keyRelation(a.key?.camelot, bb.key?.camelot)}${overlapping ? '' : ' (no overlap, so key matters less)'}`);
+  reasons.push(`${a.key?.camelot ?? '?'} → ${bb.key?.camelot ?? '?'}: ${keyRelation(a.key?.camelot, bb.key?.camelot)}${overlapping ? '' : ' (no overlap, so key matters less)'}`);
 
   const pivotOutT = b.outStart + (b.pivotBeat * 60) / p.outBpm;
   const eOut = barMean(a, a.energy_curve, pivotOutT - 16, pivotOutT) || a.energy / 10;
@@ -335,7 +335,7 @@ function score(p: Pair, b: Built, input: PlanInput): { total: number; br: ScoreB
   const want = s.energyDirection;
   const delta = clamp((bb.energy - a.energy) / 3, -1, 1);
   const direction = clamp(1 - Math.abs(delta - want) / 1.5);
-  reasons.push(`energy ${a.energy.toFixed(1)} â†’ ${bb.energy.toFixed(1)} (${delta > 0.15 ? 'lifts' : delta < -0.15 ? 'drops' : 'holds'} the floor${want > 0.2 ? '; style wants it rising' : want < -0.2 ? '; style wants it easing' : ''})`);
+  reasons.push(`energy ${a.energy.toFixed(1)} → ${bb.energy.toFixed(1)} (${delta > 0.15 ? 'lifts' : delta < -0.15 ? 'drops' : 'holds'} the floor${want > 0.2 ? '; style wants it rising' : want < -0.2 ? '; style wants it easing' : ''})`);
 
   const phrase = Math.sqrt(phraseStrength(a, pivotOutT) * Math.max(0.3, phraseStrength(bb, inPivot)));
   reasons.push(`pivot on ${phraseStrength(a, pivotOutT) >= 1 ? 'an 8-bar phrase boundary' : phraseStrength(a, pivotOutT) >= 0.7 ? 'a 4-bar boundary' : 'a downbeat'} at ${fmtTime(pivotOutT)}`);
