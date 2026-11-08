@@ -1,0 +1,36 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root { color-scheme: dark; }
+html, body, #root { height: 100%; }
+body { @apply bg-ink-950 text-ink-100 font-sans antialiased select-none; overflow: hidden; }
+::-webkit-scrollbar { width: 8px; height: 8px; }
+::-webkit-scrollbar-thumb { background: #242a38; border-radius: 8px; }
+::-webkit-scrollbar-track { background: transparent; }
+
+@layer components {
+  .panel { @apply bg-ink-900/90 border border-ink-700 rounded-xl shadow-panel; }
+  .btn { @apply inline-flex items-center justify-center gap-1.5 rounded-md border border-ink-600 bg-ink-800 px-2.5 py-1 text-[11px] font-semibold uppercase tracking-wider text-ink-200 transition-all duration-100 hover:border-ink-400 hover:text-white active:scale-[.97] disabled:opacity-40 disabled:pointer-events-none; }
+  .btn-a { @apply border-deckA/60 text-deckA hover:bg-deckA/10; }
+  .btn-b { @apply border-deckB/60 text-deckB hover:bg-deckB/10; }
+  .btn-hot { @apply border-hot/70 text-hot hover:bg-hot/10; }
+  .btn-on-a { @apply bg-deckA text-ink-950 border-deckA shadow-glowA hover:bg-deckA hover:text-ink-950; }
+  .btn-on-b { @apply bg-deckB text-ink-950 border-deckB shadow-glowB hover:bg-deckB hover:text-ink-950; }
+  .btn-on-hot { @apply bg-hot text-white border-hot shadow-glowHot; }
+  .label { @apply text-[9px] font-bold uppercase tracking-[.16em] text-ink-400; }
+  .num { @apply font-mono tabular-nums; }
+  .input { @apply rounded-md border border-ink-600 bg-ink-850 px-2 py-1 text-xs text-ink-100 outline-none focus:border-deckA/70; }
+  .tab { @apply px-3 py-1.5 text-[11px] font-bold uppercase tracking-widest text-ink-400 border-b-2 border-transparent hover:text-ink-100 transition-colors; }
+  .tab-on { @apply text-white border-deckB; }
+  .chip { @apply rounded-full border border-ink-600 px-2 py-0.5 text-[10px] font-semibold text-ink-300; }
+}
+
+input[type='range'] { -webkit-appearance: none; appearance: none; background: transparent; }
+input[type='range']::-webkit-slider-runnable-track { height: 4px; background: #242a38; border-radius: 4px; }
+input[type='range']::-webkit-slider-thumb { -webkit-appearance: none; height: 14px; width: 14px; margin-top: -5px; border-radius: 50%; background: #e6eaf3; box-shadow: 0 0 8px rgba(166,107,255,.7); }
+
+.fade-in { animation: fadein .18s ease-out; }
+@keyframes fadein { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+.pulse-hot { animation: pulsehot 1.2s ease-in-out infinite; }
+@keyframes pulsehot { 50% { box-shadow: 0 0 22px rgba(255,61,99,.75); } }

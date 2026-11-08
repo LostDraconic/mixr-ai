@@ -1,0 +1,43 @@
+import type { Analysis, Track } from './brain/types';
+
+export interface SongRequest {
+  id: number; created: number; guest: string | null; text: string; note: string | null;
+  track_id: number | null; match_id: number | null; status: 'new' | 'seen' | 'queued' | 'played' | 'declined';
+  track?: { id: number; title: string; artist: string | null } | null;
+}
+export interface RequestsState {
+  requests: SongRequest[]; accepting: boolean; event: string;
+  share: { running: boolean; port?: number; urls: string[] };
+}
+
+async function j<T>(r: Response): Promise<T> {
+  if (!r.ok) throw new Error(`${r.status} ${await r.text().catch(() => '')}`);
+  return r.json() as Promise<T>;
+}
+
+export const api = {
+  health: () => fetch('/api/health').then((r) => j<{ ok: boolean; demucs: boolean; ffmpeg: boolean }>(r)),
+  tracks: () => fetch('/api/tracks').then((r) => j<Track[]>(r)),
+  track: (id: number) => fetch(`/api/tracks/${id}`).then((r) => j<Track>(r)),
+  upload: (files: File[]) => { const fd = new FormData(); files.forEach((f) => fd.append('files', f, f.name)); return fetch('/api/tracks', { method: 'POST', body: fd }).then((r) => j<(Track & { duplicate?: boolean; error?: string })[]>(r)); },
+  demo: () => fetch('/api/demo', { method: 'POST' }).then((r) => j<Track[]>(r)),
+  del: (id: number) => fetch(`/api/tracks/${id}`, { method: 'DELETE' }).then((r) => j(r)),
+  patch: (id: number, body: Partial<Track>) => fetch(`/api/tracks/${id}`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }).then((r) => j<Track>(r)),
+  reanalyze: (id: number) => fetch(`/api/tracks/${id}/analyze?force=true`, { method: 'POST' }).then((r) => j(r)),
+  correct: (id: number, body: { bpm?: number; offset?: number; downbeat_shift?: number; time_signature?: number; key?: string }) =>
+    fetch(`/api/tracks/${id}/analysis`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }).then((r) => j<Track & { analysis: Analysis }>(r)),
+  stems: (id: number, prefer = 'auto') => fetch(`/api/tracks/${id}/stems?prefer=${prefer}`, { method: 'POST' }).then((r) => j<{ status: string }>(r)),
+  playlists: () => fetch('/api/playlists').then((r) => j<{ id: number; name: string; track_ids: number[] }[]>(r)),
+  newPlaylist: (name: string, track_ids: number[] = []) => fetch('/api/playlists', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name, track_ids }) }).then((r) => j<{ id: number }>(r)),
+  putPlaylist: (id: number, body: { name?: string; track_ids?: number[] }) => fetch(`/api/playlists/${id}`, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }).then((r) => j(r)),
+  delPlaylist: (id: number) => fetch(`/api/playlists/${id}`, { method: 'DELETE' }).then((r) => j(r)),
+  requests: () => fetch('/api/requests').then((r) => j<RequestsState>(r)),
+  requestSettings: (body: { accepting?: boolean; event?: string }) => fetch('/api/requests/settings', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }).then((r) => j<Omit<RequestsState, 'requests'>>(r)),
+  requestStatus: (id: number, status: SongRequest['status']) => fetch(`/api/requests/${id}`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ status }) }).then((r) => j(r)),
+  requestsSeen: () => fetch('/api/requests/seen', { method: 'POST' }).then((r) => j(r)),
+  requestDelete: (id: number) => fetch(`/api/requests/${id}`, { method: 'DELETE' }).then((r) => j(r)),
+  requestsClear: (doneOnly = true) => fetch(`/api/requests?done_only=${doneOnly}`, { method: 'DELETE' }).then((r) => j(r)),
+  docs: <T>(kind: string) => fetch(`/api/docs/${kind}`).then((r) => j<{ id: number; name: string; data: T; created: number }[]>(r)),
+  saveDoc: (kind: string, name: string, data: unknown) => fetch(`/api/docs/${kind}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name, data }) }).then((r) => j<{ id: number }>(r)),
+  delDoc: (kind: string, id: number) => fetch(`/api/docs/${kind}/${id}`, { method: 'DELETE' }).then((r) => j(r)),
+};

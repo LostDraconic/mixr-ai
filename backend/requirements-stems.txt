@@ -1,0 +1,7 @@
+# Optional: real AI stem separation (Demucs htdemucs). CPU build of torch.
+# Install with:  pip install -r requirements-stems.txt --extra-index-url https://download.pytorch.org/whl/cpu
+# First separation downloads the ~80 MB htdemucs model to the torch hub cache.
+# Without these packages MIXR falls back to a DSP separation (HPSS + mid/side), marked "approximate" in the UI.
+torch>=2.2,<2.9
+torchaudio>=2.2,<2.9
+demucs==4.0.1

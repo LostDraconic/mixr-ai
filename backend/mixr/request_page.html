@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<meta name="theme-color" content="#07080b" />
+<title>Request a song · MIXR AI</title>
+<style>
+  :root { --bg: #07080b; --panel: #11141c; --line: #232a39; --text: #e6eaf3; --dim: #8590a8; --a: #2fb4ff; --b: #a66bff; --hot: #ff3d63; --mint: #3dffb0; --amber: #ffb648; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: radial-gradient(ellipse at top, #161c2e 0%, var(--bg) 60%) fixed; color: var(--text); font: 16px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; -webkit-tap-highlight-color: transparent; }
+  main { max-width: 480px; margin: 0 auto; padding: 20px 16px 40px; }
+  .logo { font-weight: 900; font-size: 22px; letter-spacing: -.02em; background: linear-gradient(90deg, var(--a), var(--b), var(--hot)); -webkit-background-clip: text; background-clip: text; color: transparent; }
+  .event { margin: 4px 0 18px; color: var(--dim); font-size: 14px; }
+  h1 { font-size: 26px; margin: 0 0 4px; }
+  .card { background: rgba(17,20,28,.92); border: 1px solid var(--line); border-radius: 16px; padding: 16px; margin-bottom: 14px; }
+  label { display: block; font-size: 12px; font-weight: 700; letter-spacing: .12em; text-transform: uppercase; color: var(--dim); margin: 12px 0 6px; }
+  input, textarea { width: 100%; background: #0b0d13; color: var(--text); border: 1px solid var(--line); border-radius: 12px; padding: 13px 14px; font-size: 16px; outline: none; }
+  input:focus, textarea:focus { border-color: var(--b); box-shadow: 0 0 0 3px rgba(166,107,255,.18); }
+  .results { margin-top: 8px; display: flex; flex-direction: column; gap: 6px; }
+  .res { text-align: left; background: #0d1018; border: 1px solid var(--line); color: var(--text); border-radius: 12px; padding: 10px 12px; font-size: 15px; }
+  .res small { display: block; color: var(--dim); font-size: 13px; }
+  .res.sel { border-color: var(--mint); background: rgba(61,255,176,.08); }
+  .pick { display: none; margin-top: 8px; padding: 10px 12px; border-radius: 12px; border: 1px solid var(--mint); background: rgba(61,255,176,.08); font-size: 15px; }
+  .pick button { float: right; background: none; border: 0; color: var(--dim); font-size: 14px; }
+  .send { width: 100%; margin-top: 16px; border: 0; border-radius: 14px; padding: 16px; font-size: 17px; font-weight: 800; letter-spacing: .04em; color: #07080b; background: linear-gradient(90deg, var(--a), var(--b)); box-shadow: 0 8px 30px rgba(166,107,255,.35); }
+  .send:disabled { opacity: .5; }
+  .msg { min-height: 20px; margin-top: 10px; font-size: 14px; text-align: center; }
+  .ok { color: var(--mint); } .err { color: var(--hot); }
+  .mine { list-style: none; padding: 0; margin: 0; }
+  .mine li { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 10px 0; border-bottom: 1px solid var(--line); font-size: 15px; }
+  .pill { flex: none; font-size: 11px; font-weight: 800; letter-spacing: .08em; text-transform: uppercase; padding: 4px 9px; border-radius: 99px; border: 1px solid var(--line); color: var(--dim); }
+  .pill.queued { color: var(--a); border-color: var(--a); } .pill.played { color: var(--mint); border-color: var(--mint); } .pill.declined { color: var(--hot); border-color: var(--hot); }
+  .closed { text-align: center; padding: 30px 10px; color: var(--dim); }
+  .hint { color: var(--dim); font-size: 13px; margin-top: 6px; }
+  footer { text-align: center; color: #55607a; font-size: 12px; margin-top: 24px; }
+</style>
+</head>
+<body>
+<main>
+  <div class="logo">MIXR AI</div>
+  <div class="event" id="event">{{EVENT}}</div>
+  <div id="closed" class="card closed" style="display:none">🎧 The DJ isn't taking requests right now.<br>Check back in a bit!</div>
+  <div id="form" class="card">
+    <h1>Request a song</h1>
+    <div class="hint">Search the DJ's crate, or just type what you want to hear.</div>
+    <label for="q">Song or artist</label>
+    <input id="q" autocomplete="off" maxlength="120" placeholder="e.g. Blinding Lights — The Weeknd" />
+    <div class="results" id="results"></div>
+    <div class="pick" id="pick"><button id="unpick" type="button">change</button><span id="pickText"></span></div>
+    <label for="name">Your name (optional)</label>
+    <input id="name" maxlength="40" autocomplete="given-name" placeholder="So the DJ can shout you out" />
+    <label for="note">Message (optional)</label>
+    <input id="note" maxlength="140" placeholder="It's my birthday! 🎉" />
+    <button class="send" id="send" type="button">SEND REQUEST</button>
+    <div class="msg" id="msg"></div>
+  </div>
+  <div class="card" id="mineCard" style="display:none">
+    <label style="margin-top:0">Your requests</label>
+    <ul class="mine" id="mine"></ul>
+  </div>
+  <footer>Requests go straight to the DJ booth · no account needed</footer>
+</main>
+<script>
+(function () {
+  var $ = function (id) { return document.getElementById(id); };
+  var picked = null, timer = null;
+  var store = { get: function () { try { return JSON.parse(localStorage.getItem('mixr.req') || '[]'); } catch (e) { return []; } },
+                set: function (v) { try { localStorage.setItem('mixr.req', JSON.stringify(v.slice(0, 20))); } catch (e) {} } };
+  try { var n = localStorage.getItem('mixr.name'); if (n) $('name').value = n; } catch (e) {}
+
+  function info() {
+    fetch('api/info').then(function (r) { return r.json(); }).then(function (d) {
+      $('event').textContent = d.event;
+      $('closed').style.display = d.accepting ? 'none' : 'block';
+      $('form').style.display = d.accepting ? 'block' : 'none';
+    }).catch(function () {});
+  }
+  function setPick(t) {
+    picked = t;
+    $('pick').style.display = t ? 'block' : 'none';
+    $('pickText').textContent = t ? (t.title + (t.artist ? ' — ' + t.artist : '')) : '';
+    $('results').innerHTML = '';
+  }
+  $('unpick').onclick = function () { setPick(null); $('q').focus(); };
+  $('q').addEventListener('input', function () {
+    picked = null; $('pick').style.display = 'none';
+    clearTimeout(timer);
+    var q = $('q').value.trim();
+    if (q.length < 2) { $('results').innerHTML = ''; return; }
+    timer = setTimeout(function () {
+      fetch('api/search?q=' + encodeURIComponent(q)).then(function (r) { return r.json(); }).then(function (list) {
+        var box = $('results'); box.innerHTML = '';
+        list.forEach(function (t) {
+          var b = document.createElement('button'); b.type = 'button'; b.className = 'res';
+          b.textContent = t.title; var s = document.createElement('small'); s.textContent = t.artist || ''; b.appendChild(s);
+          b.onclick = function () { setPick(t); };
+          box.appendChild(b);
+        });
+      }).catch(function () {});
+    }, 220);
+  });
+  $('send').onclick = function () {
+    var text = $('q').value.trim();
+    if (!picked && text.length < 2) { $('msg').className = 'msg err'; $('msg').textContent = 'Type a song (or pick one from the list).'; return; }
+    var body = { name: $('name').value, note: $('note').value };
+    if (picked) body.track_id = picked.id; else body.text = text;
+    try { localStorage.setItem('mixr.name', $('name').value); } catch (e) {}
+    $('send').disabled = true; $('msg').textContent = '';
+    fetch('api/request', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
+      .then(function (r) { return r.json().then(function (d) { return { ok: r.ok, d: d }; }); })
+      .then(function (res) {
+        $('send').disabled = false;
+        if (!res.ok) { $('msg').className = 'msg err'; $('msg').textContent = res.d.detail || 'Could not send.'; return; }
+        var mine = store.get(); if (mine.indexOf(res.d.token) < 0) mine.unshift(res.d.token); store.set(mine);
+        $('msg').className = 'msg ok'; $('msg').textContent = res.d.duplicate ? 'Already on the list — the DJ has it! 🙌' : 'Sent to the DJ! 🎶';
+        $('q').value = ''; $('note').value = ''; setPick(null); poll();
+      })
+      .catch(function () { $('send').disabled = false; $('msg').className = 'msg err'; $('msg').textContent = 'No connection to the DJ booth.'; });
+  };
+  var LABEL = { new: 'sent', seen: 'seen', queued: 'up next', played: 'played ✓', declined: 'not tonight' };
+  function poll() {
+    var toks = store.get(); if (!toks.length) return;
+    fetch('api/mine?tokens=' + encodeURIComponent(toks.join(','))).then(function (r) { return r.json(); }).then(function (list) {
+      $('mineCard').style.display = list.length ? 'block' : 'none';
+      var ul = $('mine'); ul.innerHTML = '';
+      list.forEach(function (x) {
+        var li = document.createElement('li'); var t = document.createElement('span'); t.textContent = x.text;
+        var p = document.createElement('span'); p.className = 'pill ' + x.status; p.textContent = LABEL[x.status] || x.status;
+        li.appendChild(t); li.appendChild(p); ul.appendChild(li);
+      });
+    }).catch(function () {});
+  }
+  info(); poll();
+  setInterval(function () { info(); poll(); }, 8000);
+})();
+</script>
+</body>
+</html>

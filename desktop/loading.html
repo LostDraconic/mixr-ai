@@ -1,0 +1,24 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8" />
+<title>MIXR AI</title>
+<style>
+  html, body { margin: 0; height: 100%; background: radial-gradient(ellipse at top, #141a2a 0%, #07080b 60%); color: #b8c0d3; font-family: 'Segoe UI', system-ui, sans-serif; }
+  .wrap { height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 18px; }
+  .disc { width: 112px; height: 112px; border-radius: 50%; border: 3px solid #a66bff; box-shadow: 0 0 28px rgba(166,107,255,.55); display: flex; align-items: center; justify-content: center; animation: spin 1.8s linear infinite; }
+  .disc::after { content: ''; width: 30px; height: 30px; border-radius: 50%; background: #2fb4ff; box-shadow: 0 0 18px rgba(47,180,255,.7); }
+  .disc::before { content: ''; position: absolute; width: 4px; height: 18px; margin-top: -80px; background: #ff3d63; border-radius: 2px; }
+  h1 { margin: 0; font-size: 34px; font-weight: 900; background: linear-gradient(90deg, #2fb4ff, #a66bff, #ff3d63); -webkit-background-clip: text; color: transparent; }
+  p { margin: 0; font-size: 11px; letter-spacing: .25em; text-transform: uppercase; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+</style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="disc"></div>
+    <h1>MIXR AI</h1>
+    <p>Starting the audio analysis engine…</p>
+  </div>
+</body>
+</html>

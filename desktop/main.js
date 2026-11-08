@@ -1,0 +1,122 @@
+// MIXR AI desktop shell: starts the bundled analysis backend, then opens the app window.
+const { app, BrowserWindow, dialog, shell, Menu } = require('electron');
+const { spawn, execFile } = require('node:child_process');
+const net = require('node:net');
+const http = require('node:http');
+const path = require('node:path');
+const fs = require('node:fs');
+
+// Audio must start without waiting for a click, and timers must not be throttled while mixing in the background.
+app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
+app.commandLine.appendSwitch('disable-background-timer-throttling');
+app.commandLine.appendSwitch('disable-renderer-backgrounding');
+
+let backend = null;
+let win = null;
+let quitting = false;
+
+if (!app.requestSingleInstanceLock()) { app.quit(); }
+app.on('second-instance', () => { if (win) { if (win.isMinimized()) win.restore(); win.focus(); } });
+
+function freePort() {
+  return new Promise((resolve, reject) => {
+    const s = net.createServer();
+    s.unref();
+    s.on('error', reject);
+    s.listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => resolve(port)); });
+  });
+}
+
+function healthy(port) {
+  return new Promise((resolve) => {
+    const req = http.get({ host: '127.0.0.1', port, path: '/api/health', timeout: 1500 }, (res) => { res.resume(); resolve(res.statusCode === 200); });
+    req.on('error', () => resolve(false));
+    req.on('timeout', () => { req.destroy(); resolve(false); });
+  });
+}
+
+function backendCommand(port, dataDir) {
+  if (app.isPackaged) {
+    const exe = path.join(process.resourcesPath, 'backend', 'mixr-backend.exe');
+    return { cmd: exe, args: ['--port', String(port), '--data', dataDir, '--ui', path.join(process.resourcesPath, 'ui')], cwd: path.dirname(exe) };
+  }
+  // development: run the Python sources from the repository
+  const root = path.resolve(__dirname, '..');
+  const py = path.join(root, 'backend', '.venv', 'Scripts', 'python.exe');
+  return { cmd: py, args: ['-m', 'mixr.server', '--port', String(port), '--data', dataDir, '--ui', path.join(root, 'frontend', 'dist')], cwd: path.join(root, 'backend') };
+}
+
+async function startBackend() {
+  const port = await freePort();
+  const dataDir = path.join(app.getPath('userData'), 'data');
+  fs.mkdirSync(dataDir, { recursive: true });
+  const log = fs.createWriteStream(path.join(app.getPath('userData'), 'backend.log'), { flags: 'a' });
+  log.write(`\n=== ${new Date().toISOString()} starting backend on ${port}\n`);
+  const { cmd, args, cwd } = backendCommand(port, dataDir);
+  backend = spawn(cmd, args, { cwd, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+  backend.stdout.pipe(log); backend.stderr.pipe(log);
+  backend.on('exit', (code) => {
+    log.write(`backend exited with ${code}\n`);
+    backend = null;
+    if (!quitting) {
+      dialog.showErrorBox('MIXR AI', `The MIXR analysis engine stopped unexpectedly (code ${code}).\nDetails: ${path.join(app.getPath('userData'), 'backend.log')}`);
+      app.quit();
+    }
+  });
+  for (let i = 0; i < 240; i++) { // up to 60 s (first launch after install can be slow while antivirus scans)
+    if (await healthy(port)) return port;
+    if (!backend) break;
+    await new Promise((r) => setTimeout(r, 250));
+  }
+  throw new Error('The analysis engine did not start.');
+}
+
+function stopBackend() {
+  if (!backend) return;
+  const pid = backend.pid;
+  try { execFile('taskkill', ['/pid', String(pid), '/T', '/F'], { windowsHide: true }); } catch { backend.kill(); }
+  backend = null;
+}
+
+async function createWindow() {
+  win = new BrowserWindow({
+    width: 1600, height: 960, minWidth: 1200, minHeight: 760, backgroundColor: '#07080b', title: 'MIXR AI', show: false,
+    icon: path.join(__dirname, 'build', 'icon.ico'),
+    autoHideMenuBar: true,
+    webPreferences: { contextIsolation: true, nodeIntegration: false, backgroundThrottling: false, spellcheck: false },
+  });
+  Menu.setApplicationMenu(null);
+  // DJ hardware: MIDI controllers + choosing the controller's sound card. Granted only to MIXR's own
+  // local pages (the bundled engine on 127.0.0.1 and the loading screen), never to external sites.
+  const ses = win.webContents.session;
+  const local = (url) => /^(http:\/\/127\.0\.0\.1:\d+|file:)/.test(url || '');
+  const allowed = new Set(['midi', 'midiSysex', 'speaker-selection', 'media', 'audioCapture']);
+  ses.setPermissionRequestHandler((wc, permission, cb, details) => cb(allowed.has(permission) && local(details?.requestingUrl || wc.getURL())));
+  ses.setPermissionCheckHandler((wc, permission, origin) => allowed.has(permission) && local(origin || wc?.getURL()));
+  ses.setDevicePermissionHandler((d) => local(d.origin));
+  win.once('ready-to-show', () => { win.maximize(); win.show(); });
+  await win.loadFile(path.join(__dirname, 'loading.html'));
+
+  // external links open in the normal browser; exports (WAV/MP3) get a native Save dialog
+  win.webContents.setWindowOpenHandler(({ url }) => { if (/^https?:/.test(url)) shell.openExternal(url); return { action: 'deny' }; });
+  win.webContents.session.on('will-download', (_e, item) => {
+    item.setSaveDialogOptions({ title: 'Save mix', defaultPath: path.join(app.getPath('music'), item.getFilename()) });
+  });
+  win.webContents.on('before-input-event', (_e, input) => {
+    if (input.type === 'keyDown' && input.key === 'F11') win.setFullScreen(!win.isFullScreen());
+    if (input.type === 'keyDown' && input.key === 'F12' && input.control && input.shift) win.webContents.toggleDevTools();
+  });
+
+  try {
+    const port = await startBackend();
+    await win.loadURL(`http://127.0.0.1:${port}/`);
+  } catch (e) {
+    dialog.showErrorBox('MIXR AI', `${e.message}\nDetails: ${path.join(app.getPath('userData'), 'backend.log')}`);
+    app.quit();
+  }
+}
+
+app.whenReady().then(createWindow);
+app.on('before-quit', () => { quitting = true; stopBackend(); });
+app.on('window-all-closed', () => { quitting = true; stopBackend(); app.quit(); });
+process.on('exit', stopBackend);

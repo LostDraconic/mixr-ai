@@ -1,0 +1,49 @@
+{
+  "name": "mixr-ai",
+  "productName": "MIXR AI",
+  "version": "0.1.0",
+  "description": "MIXR AI - AI-powered DJ software. Your Music. Your Mix. Your Rules.",
+  "author": "MIXR AI",
+  "license": "UNLICENSED",
+  "private": true,
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "dist": "electron-builder --win nsis --x64",
+    "dist:portable": "electron-builder --win portable --x64",
+    "dir": "electron-builder --win dir --x64"
+  },
+  "devDependencies": {
+    "electron": "^33.2.1",
+    "electron-builder": "^25.1.8"
+  },
+  "build": {
+    "appId": "ai.mixr.desktop",
+    "productName": "MIXR AI",
+    "copyright": "MIXR AI",
+    "directories": { "output": "dist", "buildResources": "build" },
+    "files": ["main.js", "loading.html", "package.json"],
+    "extraResources": [
+      { "from": "../backend/dist/mixr-backend", "to": "backend", "filter": ["**/*"] },
+      { "from": "../frontend/dist", "to": "ui", "filter": ["**/*"] }
+    ],
+    "asar": true,
+    "win": {
+      "target": [{ "target": "nsis", "arch": ["x64"] }],
+      "icon": "build/icon.ico",
+      "artifactName": "MIXR-AI-Setup-${version}.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "MIXR AI",
+      "installerIcon": "build/icon.ico",
+      "uninstallerIcon": "build/icon.ico",
+      "deleteAppDataOnUninstall": false
+    },
+    "portable": { "artifactName": "MIXR-AI-Portable-${version}.${ext}" }
+  }
+}

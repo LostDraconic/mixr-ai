@@ -1,0 +1,333 @@
+"""MIXR AI backend: library, analysis jobs, stems, playlists, sets, presets. Run: uvicorn mixr.main:app --port 8765"""
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+import os
+import shutil
+import sys
+import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from typing import Any, Optional
+
+from fastapi import Body, FastAPI, HTTPException, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+
+from . import analysis as an
+from . import song_requests
+from . import stems as st
+from .db import DB
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
+log = logging.getLogger("mixr")
+
+AUDIO_EXT = {".mp3", ".wav", ".flac", ".ogg", ".oga", ".m4a", ".aac", ".aif", ".aiff", ".opus", ".wma"}
+
+
+class State:
+    def __init__(self, data_dir: Path):
+        self.data = data_dir
+        self.lib = data_dir / "library"
+        self.stems = data_dir / "stems"
+        self.lib.mkdir(parents=True, exist_ok=True)
+        self.stems.mkdir(parents=True, exist_ok=True)
+        self.db = DB(data_dir / "mixr.db")
+        self.analysis_pool = ThreadPoolExecutor(max_workers=max(1, min(3, (os.cpu_count() or 2) // 3)), thread_name_prefix="analysis")
+        self.stem_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="stems")
+
+
+def read_tags(path: Path) -> dict:
+    meta: dict[str, Any] = {"title": path.stem.replace("_", " ").title(), "artist": None, "album": None, "genre": None}
+    try:
+        import mutagen
+        f = mutagen.File(str(path), easy=True)
+        if f is not None:
+            for k in ("title", "artist", "album", "genre"):
+                v = f.get(k)
+                if v:
+                    meta[k] = str(v[0])
+            if getattr(f, "info", None) and getattr(f.info, "length", None):
+                meta["duration"] = float(f.info.length)
+    except Exception:
+        log.warning("tag read failed for %s", path.name)
+    return meta
+
+
+def create_app(data_dir: Optional[Path] = None) -> FastAPI:
+    data = Path(data_dir or os.environ.get("MIXR_DATA") or Path(__file__).resolve().parent.parent / "data")
+    S = State(data)
+    app = FastAPI(title="MIXR AI")
+    app.state.S = S
+    app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
+
+    # Any track left 'analyzing' by a crash or restart gets requeued.
+    def run_analysis(tid: int, force: bool = False) -> None:
+        row = S.db.track(tid)
+        if row is None:
+            return
+        if not force and row["analysis"] and row["analysis_version"] == an.ANALYSIS_VERSION:
+            S.db.update_track(tid, status="ready", progress=1.0, stage="Cached")
+            return
+        S.db.update_track(tid, status="analyzing", progress=0.01, stage="Queued", error=None)
+
+        def prog(f: float, stage: str) -> None:
+            S.db.update_track(tid, progress=round(f, 3), stage=stage)
+
+        try:
+            vocal = S.stems / row["sha1"] / "vocals.flac"
+            res = an.analyze_file(row["path"], tag_genre=row["genre"], progress=prog, vocal_stem_path=str(vocal) if vocal.exists() and row["stems_kind"] == "demucs" else None)
+            old = json.loads(row["analysis"]) if row["analysis"] else None
+            if old and old.get("user_corrected") and not force:
+                res = an.regrid(res, bpm=old.get("bpm"), offset=(old.get("downbeats") or [None])[0])
+            status = "ready" if not res.get("stages_failed") else ("partial" if res.get("bpm") else "failed")
+            S.db.update_track(tid, analysis=res, analysis_version=an.ANALYSIS_VERSION, status=status, progress=1.0, stage="Done",
+                              duration=res.get("duration"), genre=row["genre"] or res.get("genre"), error="; ".join(res.get("stages_failed") or []) or None)
+        except Exception as e:
+            log.exception("analysis failed for %s", tid)
+            S.db.update_track(tid, status="failed", error=str(e)[:500], progress=1.0, stage="Failed")
+
+    def queue_analysis(tid: int, force: bool = False) -> None:
+        S.analysis_pool.submit(run_analysis, tid, force)
+
+    for r in S.db.q("SELECT id FROM tracks WHERE status IN ('pending','analyzing')"):
+        queue_analysis(r["id"])
+    S.db.x("UPDATE tracks SET stems_status='none' WHERE stems_status='running'")
+
+    def import_file(src: Path, filename: str, move: bool = False) -> dict:
+        h = hashlib.sha1()
+        with open(src, "rb") as f:
+            for chunk in iter(lambda: f.read(1 << 20), b""):
+                h.update(chunk)
+        sha = h.hexdigest()
+        existing = S.db.track_by_sha(sha)
+        if existing:  # identical audio: reuse the cached analysis
+            if move:
+                src.unlink(missing_ok=True)
+            return {**S.db.track_json(existing, with_analysis=False), "duplicate": True}
+        ext = Path(filename).suffix.lower()
+        dest = S.lib / f"{sha}{ext}"
+        if move:
+            shutil.move(str(src), dest)
+        else:
+            shutil.copyfile(src, dest)
+        meta = read_tags(dest)
+        if meta.get("title") == dest.stem.replace("_", " ").title():
+            meta["title"] = Path(filename).stem.replace("_", " ").strip()
+        tid = S.db.add_track(sha, str(dest), filename, meta)
+        queue_analysis(tid)
+        return S.db.track_json(S.db.track(tid), with_analysis=False)
+
+    @app.get("/api/health")
+    def health():
+        return {"ok": True, "demucs": st.demucs_available(), "ffmpeg": shutil.which("ffmpeg") is not None, "analysis_version": an.ANALYSIS_VERSION, "python": sys.version.split()[0]}
+
+    @app.get("/api/tracks")
+    def tracks():
+        return S.db.all_tracks()
+
+    @app.post("/api/tracks")
+    async def upload(files: list[UploadFile]):
+        out = []
+        tmp = S.data / "incoming"
+        tmp.mkdir(exist_ok=True)
+        for uf in files:
+            name = Path(uf.filename or "track").name
+            if Path(name).suffix.lower() not in AUDIO_EXT:
+                out.append({"filename": name, "error": "unsupported file type"})
+                continue
+            t = tmp / f"{time.time_ns()}_{name}"
+            with open(t, "wb") as f:
+                while chunk := await uf.read(1 << 20):
+                    f.write(chunk)
+            out.append(import_file(t, name, move=True))
+        return out
+
+    @app.post("/api/demo")
+    def demo():
+        from .demo import write_all
+        paths = write_all(S.data / "demo_tracks")
+        res = []
+        for p in paths:
+            r = import_file(p, p.name)
+            truth = json.loads(Path(str(p).replace(".wav", ".truth.json")).read_text())
+            S.db.update_track(r["id"], title=truth.get("name"), artist="MIXR Demo", genre=truth.get("genre"))
+            res.append(r)
+        return res
+
+    def get_row(tid: int):
+        row = S.db.track(tid)
+        if row is None:
+            raise HTTPException(404, "track not found")
+        return row
+
+    @app.get("/api/tracks/{tid}")
+    def track(tid: int):
+        return S.db.track_json(get_row(tid))
+
+    @app.patch("/api/tracks/{tid}")
+    def edit_track(tid: int, body: dict = Body(...)):
+        get_row(tid)
+        allowed = {k: v for k, v in body.items() if k in ("title", "artist", "album", "genre", "rating", "cues")}
+        S.db.update_track(tid, **allowed)
+        return S.db.track_json(get_row(tid))
+
+    @app.delete("/api/tracks/{tid}")
+    def delete_track(tid: int):
+        row = get_row(tid)
+        S.db.x("DELETE FROM playlist_tracks WHERE track_id=?", (tid,))
+        S.db.x("DELETE FROM tracks WHERE id=?", (tid,))
+        Path(row["path"]).unlink(missing_ok=True)
+        shutil.rmtree(S.stems / row["sha1"], ignore_errors=True)
+        return {"ok": True}
+
+    @app.get("/api/tracks/{tid}/audio")
+    def audio(tid: int):
+        row = get_row(tid)
+        return FileResponse(row["path"], headers={"Cache-Control": "max-age=31536000, immutable"})
+
+    @app.post("/api/tracks/{tid}/analyze")
+    def analyze(tid: int, force: bool = True):
+        get_row(tid)
+        S.db.update_track(tid, status="pending", progress=0, stage="Queued")
+        queue_analysis(tid, force)
+        return {"queued": True}
+
+    @app.patch("/api/tracks/{tid}/analysis")
+    def correct(tid: int, body: dict = Body(...)):
+        """Manual corrections: bpm, first downbeat time, downbeat shift (beats), meter, key (camelot or name)."""
+        row = get_row(tid)
+        a = json.loads(row["analysis"]) if row["analysis"] else None
+        if not a:
+            raise HTTPException(409, "track has no analysis yet")
+        if any(k in body for k in ("bpm", "offset", "downbeat_shift", "time_signature")):
+            a = an.regrid(a, bpm=body.get("bpm"), offset=body.get("offset"), downbeat_shift=body.get("downbeat_shift"), time_signature=body.get("time_signature"))
+        if "key" in body and body["key"]:
+            k = str(body["key"]).strip()
+            rev = {v: (n, "major") for n, v in an.CAMELOT_MAJOR.items()} | {v: (n, "minor") for n, v in an.CAMELOT_MINOR.items()}
+            if k.upper() in rev:
+                note, mode = rev[k.upper()]
+            else:
+                parts = k.replace("m", " minor").split() if k.endswith("m") and " " not in k else k.split()
+                note = parts[0][0].upper() + parts[0][1:]
+                mode = "minor" if len(parts) > 1 and parts[1].lower().startswith("min") else "major"
+                if note not in an.NOTES:
+                    raise HTTPException(400, "unknown key")
+            a["key"] = {"name": f"{note} {mode}", "note": note, "mode": mode, "camelot": an.camelot(note, mode), "confidence": 1.0}
+            a["user_corrected"] = True
+        S.db.update_track(tid, analysis=a)
+        return S.db.track_json(get_row(tid))
+
+    # ---- stems
+    def run_stems(tid: int, prefer: str) -> None:
+        row = S.db.track(tid)
+        out = S.stems / row["sha1"]
+        try:
+            kind = st.separate(row["path"], out, lambda f: S.db.update_track(tid, stems_progress=round(f, 3)), prefer=prefer)
+            S.db.update_track(tid, stems_status="ready", stems_kind=kind, stems_progress=1.0)
+            if kind == "demucs" and row["analysis"]:
+                a = json.loads(row["analysis"])
+                import librosa
+                vs, _ = librosa.load(str(out / "vocals.flac"), sr=an.SR, mono=True)
+                a["vocal_curve"] = an.vocal_activity(None, None, __import__("numpy").array(a.get("downbeats") or []), a["duration"], vocal_stem=vs)  # type: ignore[arg-type]
+                a["vocal_source"] = "stem"
+                S.db.update_track(tid, analysis=a)
+        except Exception as e:
+            log.exception("stem separation failed")
+            S.db.update_track(tid, stems_status="failed", error=f"stems: {e}"[:500])
+
+    @app.post("/api/tracks/{tid}/stems")
+    def make_stems(tid: int, prefer: str = "auto"):
+        row = get_row(tid)
+        if row["stems_status"] in ("running", "queued"):
+            return {"status": row["stems_status"]}
+        if row["stems_status"] == "ready" and prefer == "auto":
+            return {"status": "ready", "kind": row["stems_kind"]}
+        S.db.update_track(tid, stems_status="running", stems_progress=0.0)
+        S.stem_pool.submit(run_stems, tid, prefer)
+        return {"status": "running"}
+
+    @app.get("/api/tracks/{tid}/stems/{name}")
+    def stem(tid: int, name: str):
+        row = get_row(tid)
+        if name not in st.STEMS:
+            raise HTTPException(404)
+        p = S.stems / row["sha1"] / f"{name}.flac"
+        if not p.exists():
+            raise HTTPException(404, "stems not separated")
+        return FileResponse(p)
+
+    # ---- crowd song requests (guest page runs on its own LAN-facing server)
+    R = song_requests.Requests(S.db)
+    R.host = os.environ.get("MIXR_REQUESTS_HOST", "0.0.0.0")
+    app.state.requests = R
+    song_requests.mount_dj_api(app, R)
+    if R.accepting and os.environ.get("MIXR_REQUESTS_AUTOSTART", "1") == "1":
+        try:  # keep the same link working after a restart
+            R.start()
+        except Exception:
+            log.exception("could not start the request page")
+
+    # ---- playlists
+    @app.get("/api/playlists")
+    def playlists():
+        return S.db.playlists()
+
+    @app.post("/api/playlists")
+    def new_playlist(body: dict = Body(...)):
+        pid = S.db.x("INSERT INTO playlists (name, created) VALUES (?,?)", (body.get("name") or "New playlist", time.time()))
+        if body.get("track_ids"):
+            S.db.set_playlist_tracks(pid, [int(t) for t in body["track_ids"]])
+        return {"id": pid}
+
+    @app.put("/api/playlists/{pid}")
+    def put_playlist(pid: int, body: dict = Body(...)):
+        if "name" in body:
+            S.db.x("UPDATE playlists SET name=? WHERE id=?", (body["name"], pid))
+        if "track_ids" in body:
+            S.db.set_playlist_tracks(pid, [int(t) for t in body["track_ids"]])
+        return {"ok": True}
+
+    @app.delete("/api/playlists/{pid}")
+    def del_playlist(pid: int):
+        S.db.x("DELETE FROM playlist_tracks WHERE playlist_id=?", (pid,))
+        S.db.x("DELETE FROM playlists WHERE id=?", (pid,))
+        return {"ok": True}
+
+    # ---- saved sets / transition presets / style presets
+    @app.get("/api/docs/{kind}")
+    def docs(kind: str):
+        return S.db.docs(kind)
+
+    @app.post("/api/docs/{kind}")
+    def new_doc(kind: str, body: dict = Body(...)):
+        did = S.db.x("INSERT INTO docs (kind,name,data,created) VALUES (?,?,?,?)", (kind, body.get("name") or kind, json.dumps(body.get("data")), time.time()))
+        return {"id": did}
+
+    @app.delete("/api/docs/{kind}/{did}")
+    def del_doc(kind: str, did: int):
+        S.db.x("DELETE FROM docs WHERE id=? AND kind=?", (did, kind))
+        return {"ok": True}
+
+    dist = Path(os.environ["MIXR_UI_DIR"]) if os.environ.get("MIXR_UI_DIR") else Path(__file__).resolve().parent.parent.parent / "frontend" / "dist"
+    if dist.exists():
+        app.mount("/", StaticFiles(directory=dist, html=True), name="ui")
+    else:
+        @app.get("/")
+        def root():
+            return JSONResponse({"mixr": "backend running", "ui": "start the frontend dev server (npm run dev) or build it"})
+
+    return app
+
+
+def __getattr__(name: str):
+    # `uvicorn mixr.main:app` builds the app lazily, so importing this module (desktop entry point,
+    # tests) does not create a data folder or start analysis workers as a side effect.
+    if name == "app":
+        global app
+        app = create_app()
+        return app
+    raise AttributeError(name)
