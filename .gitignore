@@ -20,3 +20,5 @@ backend/dist/
 # website/app is built by npm run build:web (except the demo tracks)
 website/app/*
 !website/app/demo/
+
+hackathon/*.mp4

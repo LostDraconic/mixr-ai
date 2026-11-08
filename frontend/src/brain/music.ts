@@ -128,6 +128,8 @@ export function beatToSec(tm: TempoMap, b: number): number {
 }
 
 export function bpmAtBeat(tm: TempoMap, b: number): number {
+  // instant tempo jump: the new tempo applies from the cut beat itself (the incoming track starts there)
+  if (tm.rampTo <= tm.rampFrom) return b < tm.rampFrom ? tm.start : tm.end;
   if (b <= tm.rampFrom) return tm.start;
   if (b >= tm.rampTo) return tm.end;
   const t0 = beatToSec(tm, tm.rampFrom); const t1 = beatToSec(tm, tm.rampTo); const t = beatToSec(tm, b);
