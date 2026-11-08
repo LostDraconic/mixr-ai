@@ -1,61 +1,67 @@
-"""Generates build/icon.ico (16-256 px) for the installer and window: a vinyl ring with a glowing centre.
-Pure Python (zlib + struct), no image libraries needed. Run: python make_icon.py"""
-import math
+"""Builds the app icon from the brand logo (branding/mixr-icon.svg):
+build/icon.ico (16-256 px, for the installer, window and shortcuts) and build/icon.png (256 px).
+
+Each size is rendered by headless Microsoft Edge (always present on Windows 10/11), then packed
+into a multi-resolution .ico with the standard library only.
+Run: python make_icon.py
+"""
+import shutil
 import struct
-import zlib
+import subprocess
+import tempfile
 from pathlib import Path
 
+HERE = Path(__file__).resolve().parent
+SVG = HERE.parent / "branding" / "mixr-icon.svg"
+OUT = HERE / "build"
+SIZES = [16, 24, 32, 48, 64, 128, 256]
+EDGE_PATHS = [
+    Path(r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"),
+    Path(r"C:\Program Files\Microsoft\Edge\Application\msedge.exe"),
+]
 
-def render(n: int) -> bytes:
-    rows = []
-    c = (n - 1) / 2
-    for y in range(n):
-        row = bytearray([0])  # PNG filter: none
-        for x in range(n):
-            dx, dy = x - c, y - c
-            r = math.hypot(dx, dy) / (n / 2)
-            a = 0.0
-            col = (0, 0, 0)
-            if r <= 0.98:  # vinyl body
-                col, a = (13, 16, 23), 1.0
-                if 0.86 <= r <= 0.98:  # purple ring
-                    t = 1 - abs(r - 0.92) / 0.06
-                    col = tuple(int(13 + (v - 13) * t) for v in (166, 107, 255))
-                for g in (0.5, 0.62, 0.74):  # grooves
-                    if abs(r - g) < 0.012:
-                        col = (40, 46, 62)
-                if r <= 0.28:  # blue label with glow
-                    t = 1 - r / 0.28
-                    col = (int(47 + 60 * t), int(180 + 40 * t), 255)
-                ang = math.atan2(dy, dx)
-                if abs(ang + math.pi / 2) < 0.07 and 0.3 < r < 0.8:  # red needle mark
-                    col = (255, 61, 99)
-                edge = min(1.0, (0.98 - r) * n / 2)  # antialiased rim
-                a = max(0.0, min(1.0, edge))
-            row += bytes(col) + bytes([int(a * 255)])
-        rows.append(bytes(row))
-    raw = b"".join(rows)
 
-    def chunk(t: bytes, d: bytes) -> bytes:
-        return struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d) & 0xFFFFFFFF)
+def edge() -> Path:
+    for p in EDGE_PATHS:
+        if p.exists():
+            return p
+    found = shutil.which("msedge") or shutil.which("chrome")
+    if not found:
+        raise SystemExit("Microsoft Edge or Chrome is needed to render the icon")
+    return Path(found)
 
-    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", n, n, 8, 6, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(raw, 9)) + chunk(b"IEND", b"")
+
+def render(size: int, work: Path) -> bytes:
+    page = work / f"icon{size}.html"
+    page.write_text(
+        "<!doctype html><html><head><style>html,body{margin:0;background:transparent;overflow:hidden}</style></head>"
+        f'<body><img src="{SVG.as_uri()}" width="{size}" height="{size}" style="display:block"></body></html>',
+        encoding="utf-8",
+    )
+    png = work / f"icon{size}.png"
+    subprocess.run(
+        [str(edge()), "--headless=new", "--disable-gpu", "--hide-scrollbars", f"--user-data-dir={work / 'profile'}",
+         "--allow-file-access-from-files", "--default-background-color=00000000",
+         f"--window-size={size},{size}", f"--screenshot={png}", page.as_uri()],
+        check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60,
+    )
+    return png.read_bytes()
 
 
 def main() -> None:
-    sizes = [16, 24, 32, 48, 64, 128, 256]
-    pngs = [render(s) for s in sizes]
-    header = struct.pack("<HHH", 0, 1, len(sizes))
-    offset = 6 + 16 * len(sizes)
+    OUT.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory() as tmp:
+        work = Path(tmp)
+        pngs = [render(s, work) for s in SIZES]
+    header = struct.pack("<HHH", 0, 1, len(SIZES))
+    offset = 6 + 16 * len(SIZES)
     entries = b""
-    for s, p in zip(sizes, pngs):
+    for s, p in zip(SIZES, pngs):
         entries += struct.pack("<BBBBHHII", s % 256, s % 256, 0, 0, 1, 32, len(p), offset)
         offset += len(p)
-    out = Path(__file__).parent / "build"
-    out.mkdir(exist_ok=True)
-    (out / "icon.ico").write_bytes(header + entries + b"".join(pngs))
-    (out / "icon.png").write_bytes(pngs[-1])
-    print("wrote", out / "icon.ico")
+    (OUT / "icon.ico").write_bytes(header + entries + b"".join(pngs))
+    (OUT / "icon.png").write_bytes(pngs[-1])
+    print("wrote", OUT / "icon.ico", f"({len(SIZES)} sizes)")
 
 
 if __name__ == "__main__":

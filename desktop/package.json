@@ -22,7 +22,7 @@
     "productName": "MIXR AI",
     "copyright": "MIXR AI",
     "directories": { "output": "dist", "buildResources": "build" },
-    "files": ["main.js", "loading.html", "package.json"],
+    "files": ["main.js", "loading.html", "package.json", "build/icon.png", "build/icon.ico"],
     "extraResources": [
       { "from": "../backend/dist/mixr-backend", "to": "backend", "filter": ["**/*"] },
       { "from": "../frontend/dist", "to": "ui", "filter": ["**/*"] }

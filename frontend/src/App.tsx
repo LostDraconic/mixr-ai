@@ -50,7 +50,8 @@ function Header() {
   useRaf(() => { if (lat.current && rt.ctx) lat.current.textContent = `${Math.round(((rt.ctx.baseLatency || 0) + (rt.ctx.outputLatency || 0)) * 1000)} ms`; });
   return (
     <div className="flex items-center gap-3 px-1">
-      <div className="flex items-baseline gap-2">
+      <div className="flex items-center gap-2">
+        <img src="/mixr-icon.svg" alt="" className="h-7 w-7 drop-shadow-[0_0_6px_rgba(166,107,255,.55)]" />
         <span className="bg-gradient-to-r from-deckA via-deckB to-hot bg-clip-text text-xl font-black tracking-tight text-transparent">MIXR AI</span>
         <span className="hidden text-[10px] font-semibold uppercase tracking-[.2em] text-ink-400 lg:inline">Your Music. Your Mix. Your Rules.</span>
       </div>
@@ -136,9 +137,7 @@ export default function App() {
       {!ready && (
         <div className="fixed inset-0 z-40 flex items-center justify-center bg-ink-950/80 backdrop-blur-sm">
           <button className="group flex flex-col items-center gap-3" onClick={() => void rt.start()}>
-            <div className="flex h-28 w-28 items-center justify-center rounded-full border-2 border-deckB shadow-glowB transition-transform group-hover:scale-105">
-              <div className="h-8 w-8 rounded-full bg-deckA shadow-glowA" />
-            </div>
+            <img src="/mixr-icon.svg" alt="MIXR AI" className="h-32 w-32 drop-shadow-[0_0_24px_rgba(166,107,255,.55)] transition-transform group-hover:scale-105" />
             <div className="bg-gradient-to-r from-deckA via-deckB to-hot bg-clip-text text-3xl font-black text-transparent">MIXR AI</div>
             <div className="text-xs uppercase tracking-[.25em] text-ink-300">Click to start the audio engine</div>
           </button>
