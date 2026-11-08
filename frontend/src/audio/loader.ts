@@ -41,6 +41,11 @@ export function computeWave(left: Float32Array, right: Float32Array, sr: number,
 async function decodeUrl(url: string, file?: File): Promise<Decoded> {
   if (!decodeCtx) throw new Error('audio not initialised');
   const data = file ? await file.arrayBuffer() : await fetch(url).then((r) => { if (!r.ok) throw new Error(`fetch ${url}: ${r.status}`); return r.arrayBuffer(); });
+  return decodeData(data);
+}
+
+async function decodeData(data: ArrayBuffer): Promise<Decoded> {
+  if (!decodeCtx) throw new Error('audio not initialised');
   const buf = await decodeCtx.decodeAudioData(data);
   const left = buf.getChannelData(0).slice();
   const right = (buf.numberOfChannels > 1 ? buf.getChannelData(1) : buf.getChannelData(0)).slice();
@@ -61,6 +66,7 @@ function cached(key: string, make: () => Promise<Decoded>): Promise<Decoded> {
 }
 
 export function loadTrackAudio(t: Track): Promise<Decoded> {
+  if (import.meta.env.VITE_WEB && !localFiles.has(t.id)) return cached(`t${t.id}`, () => import('../web/localApi').then((m) => m.webAudioData(t.id)).then(decodeData));
   return cached(`t${t.id}`, () => decodeUrl(`/api/tracks/${t.id}/audio`, localFiles.get(t.id)));
 }
 

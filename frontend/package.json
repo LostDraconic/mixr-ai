@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
+    "build:web": "tsc --noEmit && vite build --mode web --base=/app/ --outDir ../website/app/build-tmp --emptyOutDir && node -e \"const fs=require('fs'),p='../website/app';for(const f of fs.readdirSync(p))if(f!=='demo'&&f!=='build-tmp')fs.rmSync(p+'/'+f,{recursive:true});for(const f of fs.readdirSync(p+'/build-tmp'))fs.renameSync(p+'/build-tmp/'+f,p+'/'+f);fs.rmSync(p+'/build-tmp',{recursive:true})\"",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",

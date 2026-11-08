@@ -5,6 +5,9 @@ param([string]$Release)
 $ErrorActionPreference = 'Stop'
 $env:Path = "C:\Program Files\Git\cmd;C:\Program Files\GitHub CLI;" + $env:Path
 $root = Split-Path $PSScriptRoot -Parent
+# build the browser version of the app into website/app (demo tracks: scripts/make-web-demo.mjs)
+Push-Location (Join-Path $root 'frontend'); try { npm run build:web; if ($LASTEXITCODE) { throw 'web build failed' } } finally { Pop-Location }
+if (-not (Test-Path (Join-Path $root 'website\app\demo\index.json'))) { Push-Location $root; try { node scripts\make-web-demo.mjs } finally { Pop-Location } }
 $tmp = Join-Path $env:TEMP 'mixr-site-publish'
 Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue
 git clone -q https://github.com/LostDraconic/LostDraconic.github.io.git $tmp

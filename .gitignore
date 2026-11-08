@@ -16,3 +16,7 @@ backend/dist/
 *.timestamp-*.mjs
 .claude/
 *.blockmap
+
+# website/app is built by npm run build:web (except the demo tracks)
+website/app/*
+!website/app/demo/

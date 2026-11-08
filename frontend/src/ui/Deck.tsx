@@ -84,7 +84,7 @@ export function Deck({ deck }: { deck: 0 | 1 }) {
   const keyCol = camelotColor(a?.key?.camelot);
   const separate = async () => {
     if (!track) return;
-    await api.stems(track.id);
+    try { await api.stems(track.id); } catch (e) { useStore.getState().notify(e instanceof Error ? e.message : String(e), 'error'); return; }
     useStore.getState().notify(backend?.demucs ? 'Separating stems with Demucs (CPU, a few minutes)…' : 'Separating stems (DSP fallback — install Demucs for real AI stems)…');
   };
   return (

@@ -287,7 +287,7 @@ export class MixEngine {
 
   async init(): Promise<void> {
     const ctx = this.ctx;
-    const base = this.opts.workletBase ?? '/worklets';
+    const base = this.opts.workletBase ?? `${import.meta.env.BASE_URL ?? '/'}worklets`;
     await ctx.audioWorklet.addModule(`${base}/deck.worklet.js`);
     await ctx.audioWorklet.addModule(`${base}/master.worklet.js`);
 

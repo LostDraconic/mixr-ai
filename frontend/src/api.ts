@@ -1,4 +1,5 @@
 import type { Analysis, Track } from './brain/types';
+import { webApi } from './web/localApi';
 
 export interface SongRequest {
   id: number; created: number; guest: string | null; text: string; note: string | null;
@@ -15,8 +16,11 @@ async function j<T>(r: Response): Promise<T> {
   return r.json() as Promise<T>;
 }
 
-export const api = {
-  health: () => fetch('/api/health').then((r) => j<{ ok: boolean; demucs: boolean; ffmpeg: boolean }>(r)),
+/** true in the website build (npm run build:web): no backend, everything runs in the browser */
+export const WEB = !!import.meta.env.VITE_WEB;
+
+const serverApi = {
+  health: () => fetch('/api/health').then((r) => j<{ ok: boolean; demucs: boolean; ffmpeg: boolean; web?: boolean }>(r)),
   tracks: () => fetch('/api/tracks').then((r) => j<Track[]>(r)),
   track: (id: number) => fetch(`/api/tracks/${id}`).then((r) => j<Track>(r)),
   upload: (files: File[]) => { const fd = new FormData(); files.forEach((f) => fd.append('files', f, f.name)); return fetch('/api/tracks', { method: 'POST', body: fd }).then((r) => j<(Track & { duplicate?: boolean; error?: string })[]>(r)); },
@@ -41,3 +45,5 @@ export const api = {
   saveDoc: (kind: string, name: string, data: unknown) => fetch(`/api/docs/${kind}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name, data }) }).then((r) => j<{ id: number }>(r)),
   delDoc: (kind: string, id: number) => fetch(`/api/docs/${kind}/${id}`, { method: 'DELETE' }).then((r) => j(r)),
 };
+
+export const api: typeof serverApi = WEB ? (webApi as unknown as typeof serverApi) : serverApi;

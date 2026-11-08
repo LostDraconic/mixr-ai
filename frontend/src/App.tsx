@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react';
+import { WEB } from './api';
 import { rt } from './app/runtime';
 import { boot } from './app/sync';
 import { fmtTime } from './brain/music';
@@ -51,7 +52,7 @@ function Header() {
   return (
     <div className="flex items-center gap-3 px-1">
       <div className="flex items-center gap-2">
-        <img src="/mixr-icon.svg" alt="" className="h-7 w-7 drop-shadow-[0_0_6px_rgba(166,107,255,.55)]" />
+        <img src={`${import.meta.env.BASE_URL}mixr-icon.svg`} alt="" className="h-7 w-7 drop-shadow-[0_0_6px_rgba(166,107,255,.55)]" />
         <span className="bg-gradient-to-r from-deckA via-deckB to-hot bg-clip-text text-xl font-black tracking-tight text-transparent">MIXR AI</span>
         <span className="hidden text-[10px] font-semibold uppercase tracking-[.2em] text-ink-400 lg:inline">Your Music. Your Mix. Your Rules.</span>
       </div>
@@ -60,8 +61,10 @@ function Header() {
         <button className={`chip ${ctrl ? 'border-mint/60 text-mint' : 'text-ink-400'}`} onClick={() => useStore.getState().set({ tab: 'hardware' })} title="Controllers & sound card">
           {ctrl ? `🎛 ${ctrl}` : '🎛 no controller'}
         </button>
-        <RequestsButton />
-        <span className={`chip ${err ? 'border-hot text-hot' : 'text-ink-300'}`} title={err ?? ''}>{err ? 'backend offline' : backend ? `analysis online${backend.demucs ? ' · demucs' : ' · dsp stems'}` : 'connecting…'}</span>
+        {!WEB && <RequestsButton />}
+        {WEB
+          ? <a className="chip border-deckA/60 text-deckA hover:bg-ink-800" href="../#download" target="_top" title="The desktop app adds AI stem separation and song requests from guests' phones">browser version · get the desktop app</a>
+          : <span className={`chip ${err ? 'border-hot text-hot' : 'text-ink-300'}`} title={err ?? ''}>{err ? 'backend offline' : backend ? `analysis online${backend.demucs ? ' · demucs' : ' · dsp stems'}` : 'connecting…'}</span>}
         <span className="chip">latency <span ref={lat} className="num">—</span></span>
         <button className={`btn ${rec.active ? 'btn-on-hot pulse-hot' : 'btn-hot'}`} onClick={() => void rt.start().then(() => (rec.active ? rt.recorder.stop() : rt.recorder.start()))}>● REC {rec.active ? fmtTime(rec.frames / 44100) : ''}</button>
         <button className={`btn ${perf ? 'btn-on-b' : ''}`} title="Performance mode: hide the library, enlarge waveforms (F for fullscreen)" onClick={() => useStore.getState().set({ fullscreen: !perf })}>PERFORM</button>
@@ -137,7 +140,7 @@ export default function App() {
       {!ready && (
         <div className="fixed inset-0 z-40 flex items-center justify-center bg-ink-950/80 backdrop-blur-sm">
           <button className="group flex flex-col items-center gap-3" onClick={() => void rt.start()}>
-            <img src="/mixr-icon.svg" alt="MIXR AI" className="h-32 w-32 drop-shadow-[0_0_24px_rgba(166,107,255,.55)] transition-transform group-hover:scale-105" />
+            <img src={`${import.meta.env.BASE_URL}mixr-icon.svg`} alt="MIXR AI" className="h-32 w-32 drop-shadow-[0_0_24px_rgba(166,107,255,.55)] transition-transform group-hover:scale-105" />
             <div className="bg-gradient-to-r from-deckA via-deckB to-hot bg-clip-text text-3xl font-black text-transparent">MIXR AI</div>
             <div className="text-xs uppercase tracking-[.25em] text-ink-300">Click to start the audio engine</div>
           </button>
