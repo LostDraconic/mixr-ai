@@ -54,6 +54,18 @@ def test_upload_analyze_cache_and_reload(tmp_path):
     assert c2.get(f"/api/tracks/{tid}/audio").content[:4] == b"RIFF"
 
 
+def test_file_deleted_outside_app_leaves_library(tmp_path):
+    wav = tmp_path / "song.wav"
+    small_song(wav)
+    c = make_client(tmp_path)
+    tid = c.post("/api/tracks", files=[("files", ("song.wav", wav.read_bytes(), "audio/wav"))]).json()[0]["id"]
+    wait_ready(c, tid)
+    assert [t["id"] for t in c.get("/api/tracks").json()] == [tid]
+    for f in (tmp_path / "data" / "library").iterdir():
+        f.unlink()  # the user deletes the file in File Explorer
+    assert c.get("/api/tracks").json() == []
+
+
 def test_rejects_non_audio(tmp_path):
     c = make_client(tmp_path)
     r = c.post("/api/tracks", files=[("files", ("notes.txt", b"hello", "text/plain"))]).json()

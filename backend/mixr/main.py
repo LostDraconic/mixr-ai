@@ -127,6 +127,12 @@ def create_app(data_dir: Optional[Path] = None) -> FastAPI:
 
     @app.get("/api/tracks")
     def tracks():
+        # a song whose file was deleted outside MIXR (e.g. in File Explorer) leaves the library too
+        for row in S.db.q("SELECT id, path, sha1 FROM tracks"):
+            if row["path"] and not Path(row["path"]).exists():
+                S.db.x("DELETE FROM playlist_tracks WHERE track_id=?", (row["id"],))
+                S.db.x("DELETE FROM tracks WHERE id=?", (row["id"],))
+                shutil.rmtree(S.stems / row["sha1"], ignore_errors=True)
         return S.db.all_tracks()
 
     @app.post("/api/tracks")
