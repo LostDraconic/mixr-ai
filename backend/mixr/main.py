@@ -18,6 +18,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from . import analysis as an
+from . import lyrics as ly
 from . import song_requests
 from . import stems as st
 from .db import DB
@@ -38,6 +39,7 @@ class State:
         self.db = DB(data_dir / "mixr.db")
         self.analysis_pool = ThreadPoolExecutor(max_workers=max(1, min(3, (os.cpu_count() or 2) // 3)), thread_name_prefix="analysis")
         self.stem_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="stems")
+        self.lyric_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="lyrics")
 
 
 def read_tags(path: Path) -> dict:
@@ -132,6 +134,7 @@ def create_app(data_dir: Optional[Path] = None) -> FastAPI:
             if row["path"] and not Path(row["path"]).exists():
                 S.db.x("DELETE FROM playlist_tracks WHERE track_id=?", (row["id"],))
                 S.db.x("DELETE FROM tracks WHERE id=?", (row["id"],))
+                S.db.x("DELETE FROM lyrics WHERE track_id=?", (row["id"],))
                 shutil.rmtree(S.stems / row["sha1"], ignore_errors=True)
         return S.db.all_tracks()
 
@@ -186,6 +189,7 @@ def create_app(data_dir: Optional[Path] = None) -> FastAPI:
         row = get_row(tid)
         S.db.x("DELETE FROM playlist_tracks WHERE track_id=?", (tid,))
         S.db.x("DELETE FROM tracks WHERE id=?", (tid,))
+        S.db.x("DELETE FROM lyrics WHERE track_id=?", (tid,))
         Path(row["path"]).unlink(missing_ok=True)
         shutil.rmtree(S.stems / row["sha1"], ignore_errors=True)
         return {"ok": True}
@@ -265,6 +269,67 @@ def create_app(data_dir: Optional[Path] = None) -> FastAPI:
         if not p.exists():
             raise HTTPException(404, "stems not separated")
         return FileResponse(p)
+
+    # ---- lyrics: word-level transcription on this computer (faster-whisper)
+    def lyric_row(tid: int) -> dict:
+        r = S.db.q("SELECT * FROM lyrics WHERE track_id=?", (tid,))
+        if not r:
+            return {"status": "none", "progress": 0}
+        r = r[0]
+        return {"status": r["status"], "progress": r["progress"], "error": r["error"], "data": json.loads(r["data"]) if r["data"] else None}
+
+    def set_lyrics(tid: int, **kw):
+        cur = S.db.q("SELECT track_id FROM lyrics WHERE track_id=?", (tid,))
+        kw["updated"] = time.time()
+        if cur:
+            S.db.x("UPDATE lyrics SET " + ", ".join(f"{k}=?" for k in kw) + " WHERE track_id=?", (*kw.values(), tid))
+        else:
+            kw.setdefault("status", "queued"); kw.setdefault("progress", 0.0)
+            S.db.x("INSERT INTO lyrics (track_id, " + ", ".join(kw) + ") VALUES (?, " + ", ".join("?" for _ in kw) + ")", (tid, *kw.values()))
+
+    def run_lyrics(tid: int, model: str):
+        try:
+            row = get_row(tid)
+            set_lyrics(tid, status="running", progress=0.0, error=None)
+            last = [0.0]
+            def prog(x: float):
+                if x - last[0] > 0.03:
+                    last[0] = x; set_lyrics(tid, progress=round(x, 3))
+            data = ly.transcribe(Path(row["path"]), Path(os.environ.get("MIXR_MODELS") or (S.data / "models")), model, vocals=ly.vocal_source(S.stems / row["sha1"]), progress=prog, duration=row["duration"])
+            set_lyrics(tid, status="ready", progress=1.0, data=json.dumps(data))
+        except Exception as e:  # noqa: BLE001
+            log.exception("lyrics failed")
+            set_lyrics(tid, status="failed", error=str(e))
+
+    @app.get("/api/lyrics/status")
+    def lyrics_status():
+        return {"available": ly.available(), "model": ly.DEFAULT_MODEL}
+
+    @app.get("/api/tracks/{tid}/lyrics")
+    def get_lyrics(tid: int):
+        get_row(tid)
+        return lyric_row(tid)
+
+    @app.post("/api/tracks/{tid}/lyrics")
+    def make_lyrics(tid: int, model: str = ly.DEFAULT_MODEL, force: bool = False):
+        get_row(tid)
+        if not ly.available():
+            raise HTTPException(501, "lyrics transcription is not installed")
+        cur = lyric_row(tid)
+        if cur["status"] in ("queued", "running") or (cur["status"] == "ready" and not force):
+            return cur
+        set_lyrics(tid, status="queued", progress=0.0, error=None)
+        S.lyric_pool.submit(run_lyrics, tid, model)
+        return lyric_row(tid)
+
+    @app.put("/api/tracks/{tid}/lyrics")
+    def put_lyrics(tid: int, body: dict = Body(...)):
+        """User corrections: replace words (each {w, start, end, p})."""
+        get_row(tid)
+        words = [{"w": str(w["w"]), "start": float(w["start"]), "end": float(w["end"]), "p": float(w.get("p", 1.0))} for w in body.get("words", [])]
+        prev = lyric_row(tid).get("data") or {}
+        set_lyrics(tid, status="ready", progress=1.0, error=None, data=json.dumps({**prev, "words": sorted(words, key=lambda x: x["start"]), "edited": True}))
+        return lyric_row(tid)
 
     # ---- crowd song requests (guest page runs on its own LAN-facing server)
     R = song_requests.Requests(S.db)

@@ -35,6 +35,8 @@
     const p = JSON.parse(JSON.stringify(plan));
     const mute = keep === 'out' ? 'in' : 'out';
     p.lanes[`${mute}.fader`] = [{ beat: -64, v: 0 }, { beat: p.lengthBeats + 64, v: 0 }];
+    // the effect sends tap the signal before the fader (so tails ring on after a cut): silence them too, and the riser
+    for (const k of [`${mute}.echoSend`, `${mute}.reverbSend`, `${mute}.delaySend`, 'riser']) delete p.lanes[k];
     if (noEq) {
       for (const k of Object.keys(p.lanes)) if (/eq|filter/.test(k)) delete p.lanes[k];
       // keep the deck audible through the whole window so its kicks can be timed
@@ -148,6 +150,8 @@
     // In against the plan's own master beat grid (a pulse comb), independent of Out's arrangement
     res.inGridLagMs = combLagMs(inRaw.left, entry, Math.min(end, entry + 8), (t) => pre + beatToSecLocal(plan.tempo, t), plan);
     res.outGridLagMs = combLagMs(outRaw.left, Math.max(0.3, pre - 6), Math.min(pre, outUntil), (t) => pre + (t < 0 ? (t * 60) / plan.tempo.start : beatToSecLocal(plan.tempo, t)), plan);
+    // both decks keep playing after the entry (double drop): time Out on the same grid, in the same window as In
+    if (outUntil > entry + 2) res.outGridLagOverlapMs = combLagMs(outRaw.left, entry, Math.min(end, entry + 8, outUntil), (t) => pre + beatToSecLocal(plan.tempo, t), plan);
     const ki = onsets(inRaw.left, entry - 0.02, entry + 3);
     if (ki.length) res.entryKickMs = +(1000 * (ki[0] - entry)).toFixed(1);
     const peakIdx = (() => { let p = 0; let at = 0; for (let i = 0; i < full.left.length; i++) { const v = Math.abs(full.left[i]); if (v > p) { p = v; at = i; } } return at / SR; })();

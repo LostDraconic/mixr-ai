@@ -6,7 +6,9 @@
 import { choosePlan, planCandidates, threeOptions } from '../brain/planner';
 import { pairCost } from '../brain/setlist';
 import { styleById } from '../brain/styles';
-import type { Track, TransitionPlan } from '../brain/types';
+import type { Technique, Track, TransitionPlan } from '../brain/types';
+import { feedbackBias } from './feedback';
+import { ensureLyrics, lyricsFor, lyricsVersion } from './lyrics';
 import { cancelAll, finishPlan, schedulePlan, ScheduledPlan } from '../audio/executor';
 import type { DeckId } from '../audio/engine';
 import { trackById, useStore } from '../state/store';
@@ -23,6 +25,13 @@ export class Director {
   private nextLoaded: number | null = null;
   private seed = 1;
   private lastPlanFor = '';
+  /** techniques of the transitions already performed in this set, oldest first */
+  private recent: Technique[] = [];
+  /** source position where the on-air track started playing */
+  private playedFrom = 0;
+  private planLyricsVersion = 0;
+  lastCands: TransitionPlan[] = [];
+  private override: { allowed?: Technique[]; avoid?: string } | null = null;
 
   constructor(private rt: Runtime) {
     window.setInterval(() => this.recommend(), 1500);
@@ -37,11 +46,13 @@ export class Director {
     if (st.ai.queue.length === 0 && !st.ai.autoSelect) { st.notify('Add tracks to the AI queue first (Setlist tab or library ＋AI)', 'error'); return; }
     await this.rt.start();
     st.setAi({ running: true, played: [], suggestions: [], upcoming: null });
+    this.recent = [];
     const decks = this.rt.decks;
     const playing = decks.findIndex((d) => d.isPlaying());
     if (playing >= 0) {
       this.active = playing as DeckId;
       this.log(`Taking over from deck ${'AB'[playing]}`);
+      this.playedFrom = Math.max(0, decks[playing].position() - 30);
     } else {
       const first = this.takeNext(null);
       if (!first) { this.stop('Queue is empty'); return; }
@@ -51,6 +62,7 @@ export class Director {
       const a = first.analysis;
       const start = a?.downbeats?.[0] ?? 0;
       decks[0].strip.event({ type: 'play', frame: Math.round((this.rt.ctx.currentTime + 0.15) * 44100), pos: start * 44100, tempo: 1 });
+      this.playedFrom = start;
       this.log(`Opening with ${first.title}`);
     }
     this.markPlayed(decks[this.active].track?.id);
@@ -88,9 +100,17 @@ export class Director {
     const pool = st.tracks.filter((t) => !played.has(t.id) && t.analysis?.bpm && t.id !== current?.id);
     if (!pool.length) return null;
     const dir = st.ai.settings.energyDirection;
+    const h = st.ai.settings.harmonic;
+    const step = (from: Track, t: Track) => pairCost(from, t, h) - dir * ((t.analysis!.energy - (from.analysis?.energy ?? 5)) / 4);
+    const slowIntro = (x?: Track | null) => !!x?.analysis && x.analysis.intro_end > 30 && x.analysis.energy < 5;
+    // two-step look-ahead: a track is better if it also leads somewhere good next
+    const shortlist = current ? [...pool].sort((x, y) => step(current, x) - step(current, y)).slice(0, 12) : pool;
     let best: Track | null = null; let bc = Infinity;
-    for (const t of pool) {
-      const c = current ? pairCost(current, t, st.ai.settings.harmonic) - dir * ((t.analysis!.energy - (current.analysis?.energy ?? 5)) / 4) : -(t.analysis!.energy);
+    for (const t of shortlist) {
+      let c = current ? step(current, t) : -(t.analysis!.energy);
+      const onward = pool.filter((u) => u.id !== t.id).map((u) => step(t, u)).sort((x, y) => x - y)[0];
+      if (onward != null) c += 0.5 * onward;
+      if (slowIntro(current) && slowIntro(t)) c += 0.3; // avoid two long, quiet intros in a row
       if (c < bc) { bc = c; best = t; }
     }
     return best;
@@ -162,7 +182,14 @@ export class Director {
           const expected = sp.plan.outStart - (sp.t0 - now) * (o.strip.status.tempo || 1);
           if (!o.isPlaying() || Math.abs(o.position() - expected) > 0.3) { this.abortScheduled('Deck moved — re-planning the transition'); return; }
         }
+        // lyrics for these songs arrived after we planned: plan again (wordplay may now be possible)
+        if (now < sp.t0 - 12 && lyricsVersion() !== this.planLyricsVersion && st.ai.settings.wordplay !== 'off' && lyricsFor(sp.plan.outId) && lyricsFor(sp.plan.inId) && sp.plan.technique !== 'wordplay') {
+          this.abortScheduled('Lyrics ready — re-planning with wordplay'); return;
+        }
         if (now > this.scheduled.endTime + 0.1) {
+          this.recent.push(this.scheduled.plan.technique);
+          st.setAi({ lastDone: this.scheduled.plan });
+          this.playedFrom = this.scheduled.plan.inStart;
           finishPlan(this.rt.engine, this.scheduled);
           this.active = this.scheduled.inDeck; this.scheduled = null; this.nextLoaded = null;
           this.markPlayed(this.rt.decks[this.active].track?.id);
@@ -179,6 +206,7 @@ export class Director {
         this.log(`Loading ${next.title} on deck ${'AB'[inn.id]}`);
         await inn.load(next, { silent: true });
         this.nextLoaded = next.id;
+        if (st.ai.settings.wordplay !== 'off') { void ensureLyrics(out.track.id); void ensureLyrics(next.id); }
         return;
       }
       if (!inn.track) return;
@@ -187,12 +215,18 @@ export class Director {
       const lead = mode === 'copilot' ? LEAD_COPILOT : LEAD_AUTOPILOT;
       const input = {
         out: out.track, inn: inn.track, outRatio: out.strip.status.tempo || 1, earliest: out.position() + lead,
-        style: styleById(st.ai.styleId), settings: st.ai.settings, seed: this.seed,
+        style: styleById(st.ai.styleId), settings: this.override?.allowed ? { ...st.ai.settings, allowed: this.override.allowed } : st.ai.settings, seed: this.seed,
         stemsReady: { out: st.decks[out.id].stems === 'ready', in: st.decks[inn.id].stems === 'ready' },
+        lyrics: { out: lyricsFor(out.track.id), in: lyricsFor(inn.track.id) }, recent: this.recent.slice(-4), feedback: feedbackBias(), playedFrom: this.playedFrom,
       };
+      this.planLyricsVersion = lyricsVersion();
       if (mode === 'autopilot') {
-        const cands = planCandidates(input);
-        const plan = choosePlan(cands, st.ai.settings.creativity, this.seed++);
+        const avoid = this.override?.avoid;
+        const cands = planCandidates(input).filter((c) => !avoid || `${c.name}@${c.outStart.toFixed(1)}` !== avoid);
+        this.lastCands = cands;
+        // regenerate: pick among the next-best alternatives instead of the same favourite
+        const plan = avoid && cands.length > 1 ? cands[1 + Math.floor(Math.random() * Math.min(3, cands.length - 1))] : choosePlan(cands, st.ai.settings.creativity, this.seed++);
+        this.override = null;
         await this.schedule(plan);
       } else if (mode === 'copilot') {
         const dl = st.ai.suggestionDeadline;
@@ -208,6 +242,47 @@ export class Director {
     } finally {
       this.busy = false;
     }
+  }
+
+  /* ---- live controls on the NEXT TRANSITION panel ---- */
+
+  /** Throw away the planned transition and plan a different one. */
+  regenerate(): void {
+    const sp = this.scheduled; if (!sp || this.rt.ctx.currentTime > sp.t0 - 0.5) return;
+    this.override = { avoid: `${sp.plan.name}@${sp.plan.outStart.toFixed(1)}` };
+    this.seed++;
+    this.abortScheduled('Regenerating the transition');
+  }
+
+  /** Re-plan using one technique only. */
+  useTechnique(t: Technique): void {
+    const sp = this.scheduled; if (sp && this.rt.ctx.currentTime > sp.t0 - 0.5) return;
+    this.override = { allowed: [t] };
+    if (sp) this.abortScheduled(`Re-planning as ${t}`);
+  }
+
+  /** Move the transition to the next earlier/later good point (best plan at that point). */
+  async movePoint(dir: -1 | 1): Promise<void> {
+    const sp = this.scheduled; if (!sp || this.rt.ctx.currentTime > sp.t0 - 0.5) return;
+    const exit = (p: TransitionPlan) => p.outStart + (p.pivotBeat * 60) / p.outBpm;
+    const cur = exit(sp.plan);
+    const others = this.lastCands.filter((p) => (dir > 0 ? exit(p) > cur + 2 : exit(p) < cur - 2) && p.outStart > this.rt.decks[sp.outDeck].position() + 2);
+    if (!others.length) { this.s.notify(`No good ${dir > 0 ? 'later' : 'earlier'} point for this pair`, 'error'); return; }
+    const nearest = others.sort((x, y) => Math.abs(exit(x) - cur) - Math.abs(exit(y) - cur))[0];
+    const best = others.filter((p) => Math.abs(exit(p) - exit(nearest)) < 1).sort((x, y) => y.score - x.score)[0];
+    this.abortScheduled(`Moving the transition ${dir > 0 ? 'later' : 'earlier'}`);
+    await this.schedule(best);
+  }
+
+  /** Go to the next track at the soonest good point. */
+  async skipSoon(): Promise<void> {
+    const out = this.rt.decks[this.active];
+    if (this.scheduled && this.rt.ctx.currentTime > this.scheduled.t0 - 0.5) return;
+    const soon = this.lastCands.filter((p) => p.outStart > out.position() + 3).sort((x, y) => x.outStart - y.outStart);
+    const first = soon[0]; if (!first) { this.s.notify('No transition point left — use TAKE OVER', 'error'); return; }
+    const pick = soon.filter((p) => p.outStart < first.outStart + 1).sort((x, y) => y.score - x.score)[0];
+    if (this.scheduled) this.abortScheduled('Skipping to the next track');
+    await this.schedule(pick);
   }
 
   /** Manual mode: keep a recommendation for whatever is on the decks. */

@@ -4,7 +4,8 @@ from PyInstaller.utils.hooks import collect_all, collect_submodules
 
 datas, binaries, hiddenimports = [], [], []
 # librosa loads submodules lazily via .pyi stubs; soundfile ships libsndfile; uvicorn picks protocols at runtime
-for pkg in ("librosa", "lazy_loader", "soundfile", "_soundfile_data", "audioread", "soxr", "mutagen"):
+# faster-whisper (lyrics) ships its VAD model as package data; ctranslate2/tokenizers/av carry native libraries
+for pkg in ("librosa", "lazy_loader", "soundfile", "_soundfile_data", "audioread", "soxr", "mutagen", "faster_whisper", "ctranslate2", "tokenizers", "av", "onnxruntime", "huggingface_hub"):
     try:
         d, b, h = collect_all(pkg)
         datas += d; binaries += b; hiddenimports += h

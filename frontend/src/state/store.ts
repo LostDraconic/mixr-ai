@@ -52,7 +52,7 @@ interface Store {
   tab: BottomTab; fullscreen: boolean;
   ai: {
     running: boolean; mode: AiMode; styleId: string; settings: PlannerSettings; queue: number[]; played: number[]; autoSelect: boolean;
-    status: string; upcoming: UpcomingTransition | null; suggestions: TransitionPlan[]; suggestionDeadline: number | null;
+    status: string; upcoming: UpcomingTransition | null; lastDone?: TransitionPlan | null; suggestions: TransitionPlan[]; suggestionDeadline: number | null;
     recommendation: TransitionPlan | null; log: { t: number; msg: string }[];
   };
   rec: { active: boolean; startedAt: number; frames: number; hasTake: boolean };

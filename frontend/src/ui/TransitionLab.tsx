@@ -1,5 +1,8 @@
 import { useEffect, useState } from 'react';
 import { api } from '../api';
+import { feedbackBias } from '../app/feedback';
+import { ensureLyrics, lyricsAvailable, lyricsFor, lyricsState, onLyricsChange } from '../app/lyrics';
+import { assessRender, type QualityReport } from '../audio/quality';
 import { onPreviewChange, playingPreview, playRendered, renderPlan, stopPreview } from '../app/preview';
 import { rt } from '../app/runtime';
 import { download, wavEncoder } from '../audio/exporters';
@@ -8,7 +11,7 @@ import { planCandidates, threeOptions } from '../brain/planner';
 import { styleById } from '../brain/styles';
 import type { Technique, TransitionPlan } from '../brain/types';
 import { trackById, useStore } from '../state/store';
-import { PlanCard } from './AIPanel';
+import { PlanCard, RateButtons } from './AIPanel';
 import { Slider } from './controls';
 
 interface Preset { technique: Technique; variant?: string; bars: number; styleId: string; creativity: number; intensity: number }
@@ -19,18 +22,25 @@ export function PreviewButton({ plan, onRendered }: { plan: TransitionPlan; onRe
   useRerender();
   const [state, setState] = useState<'idle' | 'rendering' | 'ready' | 'error'>('idle');
   const [rendered, setRendered] = useState<Rendered | null>(null);
+  const [quality, setQuality] = useState<QualityReport | null>(null);
   const playing = playingPreview()?.id === plan.id;
   const go = async () => {
     if (playing) { stopPreview(); return; }
     const out = trackById(plan.outId); const inn = trackById(plan.inId); if (!out || !inn) return;
     setState('rendering');
-    try { const r = await renderPlan(plan, out, inn); setRendered(r); onRendered?.(r); setState('ready'); await playRendered(plan.id, r); }
+    try { const r = await renderPlan(plan, out, inn); setRendered(r); setQuality(assessRender(r, plan)); onRendered?.(r); setState('ready'); await playRendered(plan.id, r); }
     catch (e) { setState('error'); useStore.getState().notify(`Preview failed: ${e}`, 'error'); }
   };
   return (
     <>
       <button className={`btn ${playing ? 'btn-on-hot' : 'btn-on-b'}`} onClick={go} disabled={state === 'rendering'}>{state === 'rendering' ? 'Rendering…' : playing ? '■ Stop' : '▶ Preview'}</button>
       {rendered && <button className="btn" onClick={() => { const e = wavEncoder(rendered.sampleRate); e.push(rendered.left, rendered.right); download(e.finish(), `MIXR-${plan.name.replace(/[^\w]+/g, '_')}.wav`); }}>WAV</button>}
+      {rendered && <RateButtons plan={plan} />}
+      {quality && (
+        <div className="basis-full text-[10px]">
+          {quality.checks.map((c) => <div key={c.id} className={c.ok ? 'text-ink-400' : 'text-amber'}>{c.ok ? '✓' : '⚠'} {c.detail}</div>)}
+        </div>
+      )}
     </>
   );
 }
@@ -50,14 +60,19 @@ export function TransitionLab() {
   const A = trackById(aId); const B = trackById(bId);
   const stems = { out: A?.stems_status === 'ready', in: B?.stems_status === 'ready' };
 
+  const [, bumpL] = useState(0);
+  useEffect(() => onLyricsChange(() => bumpL((x) => x + 1)), []);
+  const [canLyrics, setCanLyrics] = useState(false);
+  useEffect(() => { void lyricsAvailable().then(setCanLyrics); }, []);
+  const lyr = { out: lyricsFor(A?.id), in: lyricsFor(B?.id) };
   const generate = (s = seed, preset?: Preset) => {
     if (!A || !B) return;
     stopPreview();
     const style = styleById(preset?.styleId ?? ai.styleId);
     const settings = { ...ai.settings, creativity: preset?.creativity ?? creativity, ...(preset ? { intensity: preset.intensity, durationBars: preset.bars, allowed: [preset.technique] } : {}) };
     const res = preset
-      ? planCandidates({ out: A, inn: B, style, settings, seed: s, stemsReady: stems }).filter((p) => !preset.variant || p.variant === preset.variant).slice(0, 3)
-      : threeOptions({ out: A, inn: B, style, settings, seed: s, stemsReady: stems });
+      ? planCandidates({ out: A, inn: B, style, settings, seed: s, stemsReady: stems, lyrics: lyr, feedback: feedbackBias() }).filter((p) => !preset.variant || p.variant === preset.variant).slice(0, 3)
+      : threeOptions({ out: A, inn: B, style, settings, seed: s, stemsReady: stems, lyrics: lyr, feedback: feedbackBias() });
     setOpts(res);
     if (!res.length) useStore.getState().notify('No valid transition for that preset on these tracks', 'error');
   };
@@ -90,6 +105,17 @@ export function TransitionLab() {
           <button className="btn flex-1" disabled={!opts.length} onClick={() => { const s = seed + 1; setSeed(s); generate(s); }}>Regenerate</button>
           <button className="btn flex-1" disabled={!opts.length} onClick={() => { const s = seed + 1; setSeed(s); setCreativity((c) => Math.min(1, c + 0.25)); generate(s); }}>Wilder</button>
         </div>
+        {canLyrics && A && B && (
+          <div className="rounded border border-ink-700 p-1.5 text-[10px] text-ink-300">
+            <div className="label mb-0.5">Lyrics for wordplay</div>
+            {[A, B].map((t) => { const st = lyricsState(t.id); return (
+              <div key={t.id} className="flex items-center gap-1"><span className="flex-1 truncate">{t.title}</span>
+                <span>{st?.status === 'ready' ? `${st.data?.words.length ?? 0} words` : st?.status === 'running' || st?.status === 'queued' ? `transcribing ${Math.round((st.progress ?? 0) * 100)}%` : st?.status === 'failed' ? 'failed' : 'none'}</span>
+                {st?.status !== 'ready' && st?.status !== 'running' && st?.status !== 'queued' && <button className="btn !px-1 !py-0" onClick={() => void ensureLyrics(t.id)}>Transcribe</button>}
+              </div>); })}
+            {lyr.out && lyr.in ? <div className="text-ink-400">Wordplay can use both songs' lyrics.</div> : <div className="text-ink-400">Both songs need lyrics for wordplay (runs on this computer).</div>}
+          </div>
+        )}
         {(A?.stems_status !== 'ready' || B?.stems_status !== 'ready') && <p className="text-[10px] text-ink-400">Separate stems on both songs (deck → Separate stems) to unlock acapella mashups.</p>}
         <div className="label mt-2">Saved presets</div>
         <div className="flex-1 overflow-y-auto">

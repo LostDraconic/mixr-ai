@@ -168,4 +168,9 @@ export const webApi = {
   docs: async <T>(kind: string) => (await all<Doc>('docs')).filter((d) => d.kind === kind).sort((a, b) => b.created - a.created) as { id: number; name: string; data: T; created: number }[],
   saveDoc: async (kind: string, name: string, data: unknown) => { const id = await nextId('docs'); await put('docs', { id, kind, name, data, created: Date.now() / 1000 }); return { id }; },
   delDoc: async (_kind: string, id: number) => { await del('docs', id); return { ok: true }; },
+  // lyrics transcription runs a local Whisper model in the desktop app; the browser version has none
+  lyricsStatus: async () => ({ available: false, model: 'desktop app only' }),
+  lyrics: async (_id: number) => ({ status: 'unavailable' as const, progress: 0 }),
+  makeLyrics: async (_id: number, _force = false): Promise<never> => { throw new Error('Lyrics transcription (wordplay) needs the desktop app.'); },
+  putLyrics: async (_id: number, _w: unknown): Promise<never> => { throw new Error('Lyrics need the desktop app.'); },
 };

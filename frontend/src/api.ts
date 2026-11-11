@@ -1,4 +1,6 @@
-import type { Analysis, Track } from './brain/types';
+import type { Analysis, Lyrics, Track } from './brain/types';
+
+export interface LyricsState { status: 'none' | 'queued' | 'running' | 'ready' | 'failed' | 'unavailable'; progress: number; error?: string | null; data?: Lyrics | null }
 import { webApi } from './web/localApi';
 
 export interface SongRequest {
@@ -44,6 +46,10 @@ const serverApi = {
   docs: <T>(kind: string) => fetch(`/api/docs/${kind}`).then((r) => j<{ id: number; name: string; data: T; created: number }[]>(r)),
   saveDoc: (kind: string, name: string, data: unknown) => fetch(`/api/docs/${kind}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name, data }) }).then((r) => j<{ id: number }>(r)),
   delDoc: (kind: string, id: number) => fetch(`/api/docs/${kind}/${id}`, { method: 'DELETE' }).then((r) => j(r)),
+  lyricsStatus: () => fetch('/api/lyrics/status').then((r) => j<{ available: boolean; model: string }>(r)),
+  lyrics: (id: number) => fetch(`/api/tracks/${id}/lyrics`).then((r) => j<LyricsState>(r)),
+  makeLyrics: (id: number, force = false) => fetch(`/api/tracks/${id}/lyrics?force=${force}`, { method: 'POST' }).then((r) => j<LyricsState>(r)),
+  putLyrics: (id: number, words: Lyrics['words']) => fetch(`/api/tracks/${id}/lyrics`, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ words }) }).then((r) => j<LyricsState>(r)),
 };
 
 export const api: typeof serverApi = WEB ? (webApi as unknown as typeof serverApi) : serverApi;

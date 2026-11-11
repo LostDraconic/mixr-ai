@@ -100,3 +100,22 @@ def test_dsp_stems_sum_back_to_the_mix(tmp_path):
     n = min(len(mix), len(total))
     err = np.sqrt(np.mean((mix[:n] - total[:n]) ** 2)) / np.sqrt(np.mean(mix[:n] ** 2))
     assert err < 0.02  # masks partition the spectrum; residual is 16-bit quantisation only
+
+
+def test_lyrics_endpoints_store_and_correct(tmp_path):
+    """Lyrics state machine and user corrections (transcription itself is covered by the e2e suite)."""
+    wav = tmp_path / "song.wav"
+    small_song(wav)
+    c = make_client(tmp_path)
+    tid = c.post("/api/tracks", files=[("files", ("song.wav", wav.read_bytes(), "audio/wav"))]).json()[0]["id"]
+    wait_ready(c, tid)
+    assert c.get(f"/api/tracks/{tid}/lyrics").json()["status"] == "none"
+    words = [{"w": "tonight", "start": 1.0, "end": 1.4, "p": 0.6}, {"w": "we", "start": 0.5, "end": 0.7}]
+    r = c.put(f"/api/tracks/{tid}/lyrics", json={"words": words}).json()
+    assert r["status"] == "ready" and r["data"]["edited"] is True
+    assert [w["w"] for w in r["data"]["words"]] == ["we", "tonight"]  # sorted by time
+    assert r["data"]["words"][0]["p"] == 1.0  # missing confidence = user-verified
+    assert c.get("/api/lyrics/status").json()["available"] in (True, False)
+    # deleting the track removes its lyrics
+    c.delete(f"/api/tracks/{tid}")
+    assert c.get("/api/tracks").json() == []

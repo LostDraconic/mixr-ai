@@ -54,7 +54,9 @@ for (const [a, b, style] of PAIRS) {
       if (r.locked && r.cutLagMs !== undefined && !buildBased) expect(Math.abs(r.cutLagMs), `${label} cut lag`).toBeLessThanOrEqual(12);
       // In's kicks on the plan's master beat grid, relative to Out's (same detector latency on both)
       // (tempo-jump cuts deliberately leave Out's grid; for those only the entry downbeat matters)
-      if (r.locked && r.inGridLagMs !== undefined && r.outGridLagMs !== undefined) expect(Math.abs(r.inGridLagMs - r.outGridLagMs), `${label} grid`).toBeLessThanOrEqual(12);
+      // (a double drop's pre-roll is Out's kick-free build, so both decks are timed together after the drop instead)
+      if (r.technique === 'doubleDrop') expect(Math.abs(r.inGridLagMs - r.outGridLagOverlapMs), `${label} grid (both drops)`).toBeLessThanOrEqual(12);
+      else if (r.locked && r.inGridLagMs !== undefined && r.outGridLagMs !== undefined) expect(Math.abs(r.inGridLagMs - r.outGridLagMs), `${label} grid`).toBeLessThanOrEqual(12);
       // In enters on the downbeat (detector latency is ~10 ms)
       // (Filter Sweep + Drop starts In early, inside its kick-free build, so its first onset is not a kick)
       if (r.entryKickMs !== undefined && !buildBased && r.technique !== 'blend' && r.technique !== 'bassSwap' && r.technique !== 'mashup') expect(Math.abs(r.entryKickMs), `${label} entry`).toBeLessThan(30);

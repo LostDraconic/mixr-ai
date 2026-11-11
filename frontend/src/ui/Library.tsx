@@ -6,6 +6,7 @@ import { fmtTime, harmonicScore, tempoScore } from '../brain/music';
 import type { Track } from '../brain/types';
 import { useStore } from '../state/store';
 import { camelotColor } from './controls';
+import { LyricsEditor } from './LyricsEditor';
 
 type SortKey = 'added' | 'title' | 'bpm' | 'key' | 'energy' | 'compat' | 'duration';
 
@@ -67,6 +68,7 @@ export function Library() {
   const [pl, setPl] = useState<number | null>(null);
   const [compatDeck, setCompatDeck] = useState<0 | 1>(0);
   const [fix, setFix] = useState<Track | null>(null);
+  const [lyr, setLyr] = useState<Track | null>(null);
   const [dragOver, setDragOver] = useState(false);
   const [busy, setBusy] = useState('');
   const fileRef = useRef<HTMLInputElement>(null);
@@ -208,6 +210,7 @@ export function Library() {
                           <button className={`btn !px-1.5 !py-0 ${inQueue ? 'btn-on-b' : ''}`} title="Add to / remove from AI DJ queue" onClick={() => useStore.getState().setAi({ queue: inQueue ? queue.filter((x) => x !== t.id) : [...queue, t.id] })}>AI</button>
                           {pl != null && <button className="btn !px-1.5 !py-0" title="Remove from playlist" onClick={() => { const p = playlists.find((x) => x.id === pl)!; void api.putPlaylist(p.id, { track_ids: p.track_ids.filter((x) => x !== t.id) }).then(refreshLibrary); }}>−</button>}
                           <button className="btn !px-1.5 !py-0" disabled={!a} title="Fix BPM / key / beat grid" onClick={() => setFix(t)}>✎</button>
+                          <button className="btn !px-1.5 !py-0" title="Lyrics (for wordplay): transcribe, view and correct" onClick={() => setLyr(t)}>♪</button>
                           <button className="btn !px-1.5 !py-0" title="Delete from library" onClick={() => { if (confirm(`Delete "${t.title}" and its analysis from the MIXR library? (Your original file is not touched.)`)) void api.del(t.id).then(refreshLibrary); }}>🗑</button>
                         </div>
                       </td>
@@ -220,6 +223,7 @@ export function Library() {
         </div>
       </div>
       {fix && <FixModal track={fix} onClose={() => setFix(null)} />}
+      {lyr && <LyricsEditor track={lyr} onClose={() => setLyr(null)} />}
     </div>
   );
 }

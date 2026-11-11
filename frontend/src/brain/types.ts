@@ -24,7 +24,14 @@ export interface Track {
 }
 
 export type Role = 'out' | 'in';
-export type Technique = 'blend' | 'bassSwap' | 'echoOut' | 'buildDrop' | 'quickCut' | 'mashup' | 'loopRoll' | 'creative' | 'fade';
+export type Technique = 'blend' | 'bassSwap' | 'echoOut' | 'buildDrop' | 'quickCut' | 'mashup' | 'loopRoll' | 'creative'
+  | 'doubleDrop' | 'fakeOut' | 'tease' | 'tempoBridge' | 'wordplay' | 'fade';
+export type MixLength = 'quick' | 'balanced' | 'full' | 'adaptive';
+export type WordplayMode = 'off' | 'natural' | 'creative' | 'wild';
+
+/** One transcribed word with its time in the track (seconds) and recogniser confidence 0..1. */
+export interface Word { w: string; start: number; end: number; p: number; }
+export interface Lyrics { words: Word[]; model: string; source: 'vocals' | 'mix'; language?: string; edited?: boolean; }
 export type LaneParam = StripParam | 'stemVocal' | 'stemInst';
 export type LaneKey = `${Role}.${LaneParam}` | 'xfade' | 'riser';
 export interface LanePt { beat: number; v: number; curve?: 'lin' | 'step' | 'ease'; }
@@ -45,6 +52,12 @@ export interface TempoMap { start: number; end: number; rampFrom: number; rampTo
 
 export interface ScoreBreakdown {
   tempo: number; harmonic: number; energy: number; phrase: number; vocal: number; genre: number; window: number; direction: number; preference: number;
+  /** protected-moment respect: 1 = ruins nothing / lets a moment finish */
+  timing?: number;
+  /** has the outgoing song had its best parts (mix-length preference) */
+  playtime?: number;
+  /** lyrical connection quality (wordplay plans only) */
+  wordplay?: number;
 }
 
 export interface TransitionPlan {
@@ -74,6 +87,12 @@ export interface TransitionPlan {
   echoBeats: number;
   needsStems: Role[];
   creativity: number;
+  /** ordered human-readable steps derived from the plan's actual events and automation */
+  steps?: string[];
+  /** wordplay link, when the plan is built on one */
+  link?: { kind: string; outWords: Word[]; inWords: Word[]; confidence: number; text: string };
+  /** set when the plan ignores a protected moment on purpose */
+  exception?: string;
 }
 
 export interface StyleProfile {
@@ -94,4 +113,6 @@ export interface PlannerSettings {
   creativity: number; intensity: number; durationBars: number | null; energyDirection: number; harmonic: number; vocalAvoid: number;
   autoTempo: boolean; autoFx: boolean; autoEq: boolean; dropPriority: number; creativeOverlap: boolean;
   allowed?: Technique[];
+  mixLength?: MixLength;
+  wordplay?: WordplayMode;
 }

@@ -69,7 +69,8 @@ export function schedulePlan(engine: MixEngine, plan: TransitionPlan, outDeck: D
   if (opts.startOut) outStrip.event({ type: 'play', frame: frameOf(0), pos: plan.outStart * sr, tempo: tm.start / plan.outBpm });
 
   // tempo: both decks follow the master tempo map, so their beats advance together
-  const inPlay = plan.events.find((e) => e.role === 'in' && e.kind === 'play');
+  // the LAST play of the incoming deck (a tease plays it twice): its ramp must follow that play
+  const inPlay = [...plan.events].reverse().find((e) => e.role === 'in' && e.kind === 'play');
   const entry = inPlay?.beat ?? plan.entryBeat;
   if (tm.rampTo > tm.rampFrom) {
     const rampFrames = frameOf(tm.rampTo) - frameOf(tm.rampFrom);

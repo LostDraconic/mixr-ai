@@ -314,6 +314,17 @@ Legend: ✅ working and covered by automated tests · 🟡 working, with known l
 | Transition Lab: three plans, real offline previews, reasons, regenerate safer/wilder, presets | ✅ |
 | Timeline editor: drag automation, re-render and hear on release, shift start/cue, align drop, length, add lanes | ✅ |
 | Setlist generator: 5 energy shapes, locked positions, energy-curve chart | ✅ |
+| **Timing intelligence**: protected moments (drops, repeated choruses/hooks, build-ups, peak-energy runs, vocal verses); never ends one halfway; knows when it is about to skip a drop or chorus; rewards leaving right as one finishes | ✅ |
+| Lyric-aware timing: once a chorus has sung its last line, its instrumental tail can be left; never stops a deck in the middle of a transcribed word | ✅ with lyrics |
+| Mix length: Quick, Balanced, Full experience, Adaptive AI (recognisable songs play longer, repetitive or fading ones leave sooner); never leaves a song within 30 s | ✅ |
+| Build-to-drop / fake-out only when the incoming drop hits at least as hard as the outgoing one | ✅ |
+| **Wordplay transitions** from real word timestamps: phrase hand-off, matching word, repeated word, thematic link, call and response; Natural / Creative / Wild; B enters on its own beat so the landing word sits in its groove; optional echo on the hand-off word | ✅ desktop app |
+| Lyrics: local Whisper transcription (no upload), confidence per word, view/correct in the library (♪) | ✅ desktop app |
+| Double drop, fake-out drop, tease → echo cut, tempo bridge (looped bar while the tempo glides) | ✅ |
+| Variety across a set (recently used techniques rank lower), effect-stacking penalty, two-step look-ahead track selection, no two long quiet intros in a row | ✅ |
+| NEXT TRANSITION panel: the plan's real steps, why, regenerate, earlier/later, skip to next, change technique, check audio | ✅ |
+| 👍/👎 ratings on transitions, used to bias future technique choice | ✅ |
+| Technical checks on rendered previews: clipping, loudness jump, unintended silence, incoming beat alignment, bass stacking | ✅ |
 
 ### Recording and export
 | Feature | Status |
@@ -342,12 +353,29 @@ Legend: ✅ working and covered by automated tests · 🟡 working, with known l
   15 ms), the incoming kick landing on the downbeat, bass clash, echo tails and stopped decks being silent. It also
   renders a full 3-track set offline (checking for gaps and clipping), runs a live Autopilot transition (decks
   swap, the crossfader travels, the master is recorded), and checks manual sync.
+- **Transition acceptance (Playwright, `tests-e2e/transitions.spec.ts`).** Eight cases on real audio: a long
+  build-up and drop, continuous hip-hop vocals, matching lyrics, compatible keys at different energy, 174 → 138 BPM,
+  overlapping lead vocals, a chorus near the transition point, and broken beat detection. Two of the tracks carry
+  Windows text-to-speech vocals on known downbeats (`backend/tools/make_vocal_fixtures.py`), transcribed by the
+  real Whisper model. Each case writes the chosen time, reasons, steps, section verdict and audio checks to
+  `frontend/test-results/transition-report.md` and saves the rendered preview WAV. For the wordplay case, Whisper
+  transcribes the rendered preview to prove both "tonight"s are heard, in order, close together.
 
 ## Honest limitations
 
 - The analysis was validated on synthesised songs, where the ground truth is exact. Real recordings with live
   drums, tempo changes, long ambient intros or unusual structures will sometimes be analysed wrongly. Use
   **✎ Fix** in the library to correct BPM, key or downbeat; corrections are kept.
+- **Wordplay depends on transcription.** Whisper is a speech model; on sung, effected or dense vocals it mishears
+  words and misses some (on the test tracks it heard "Hands up" as "so"/"stop", but with low confidence, which
+  wordplay ignores). Wordplay only uses words above its confidence bar, and you can correct lyrics with ♪ in the
+  library. Language defaults to English (`MIXR_LYRICS_LANG` to change). Transcription runs on the CPU: about
+  15–30 s per song with the default `small` model (`MIXR_WHISPER_MODEL`), which downloads once (~460 MB). The
+  browser version has no lyrics or wordplay.
+- Thematic and call-and-response links use built-in word lists (money, night, party, love, ...), not a semantic
+  language model, so they only catch common themes.
+- Section labels come from the audio analysis (energy, repetition, drops, vocal activity). The planner derives
+  pre-chorus, bridge and instrumental passages from those, but they are estimates, not ground truth.
 - Whether a transition *sounds* great is a matter of taste. The tests prove timing, levels and that the effects
   really happen. Tune the style sliders to your ear.
 - Demucs on a CPU takes roughly 0.5–2× the song's length to separate it. The first run also downloads the

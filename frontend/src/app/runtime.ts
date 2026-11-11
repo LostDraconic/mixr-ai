@@ -299,6 +299,6 @@ export const rt = new Runtime();
 (window as unknown as { mixr: Runtime }).mixr = rt;
 
 // Hooks for the automated browser tests (tests-e2e): drive the real planner and offline renderer.
-void Promise.all([import('../brain/planner'), import('../brain/styles'), import('../audio/offline'), import('./setPlan'), import('../audio/loader'), import('../midi/engine'), import('../midi/profiles.json'), import('../audio/engine')]).then(([planner, styles, offline, setPlan, loader, midiEngine, profiles, audioEngine]) => {
-  (window as unknown as { mixrTest: unknown }).mixrTest = { planner, styles, offline, setPlan, loader, midiEngine, profiles: profiles.default, audioEngine, store: useStore };
+void Promise.all([import('../brain/planner'), import('../brain/styles'), import('../audio/offline'), import('./setPlan'), import('../audio/loader'), import('../midi/engine'), import('../midi/profiles.json'), import('../audio/engine'), import('../audio/quality'), import('../brain/moments'), import('../brain/wordplay'), import('../audio/exporters')]).then(([planner, styles, offline, setPlan, loader, midiEngine, profiles, audioEngine, quality, moments, wordplay, exporters]) => {
+  (window as unknown as { mixrTest: unknown }).mixrTest = { planner, styles, offline, setPlan, loader, midiEngine, profiles: profiles.default, audioEngine, store: useStore, quality, moments, wordplay, exporters };
 });

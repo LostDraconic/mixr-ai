@@ -7,8 +7,10 @@
 import {
   barMean, barValue, beatToSec, fmtTime, harmonicScore, keyRelation, localBpm, phraseStrength, sectionAt, tempoMatch, tempoScore,
 } from './music';
+import { judgeExit, playtime, protectedMoments, type Moment } from './moments';
 import { TECHNIQUE_LABEL } from './styles';
-import type { Analysis, LaneKey, LanePt, PlanEvent, PlannerSettings, ScoreBreakdown, StyleProfile, Technique, TempoMap, Track, TransitionPlan } from './types';
+import type { Analysis, LaneKey, LanePt, Lyrics, PlanEvent, PlannerSettings, ScoreBreakdown, StyleProfile, Technique, TempoMap, Track, TransitionPlan } from './types';
+import { findLinks, type WordLink } from './wordplay';
 
 export interface PlanInput {
   out: Track; inn: Track;
@@ -20,6 +22,14 @@ export interface PlanInput {
   settings: PlannerSettings;
   stemsReady?: { out: boolean; in: boolean };
   seed?: number;
+  /** transcribed lyrics with word timestamps, when available */
+  lyrics?: { out?: Lyrics | null; in?: Lyrics | null };
+  /** techniques used for the last few transitions of this set (most recent last), for variety */
+  recent?: Technique[];
+  /** learned bias per technique from user ratings, -1..1 */
+  feedback?: Partial<Record<string, number>>;
+  /** Out source time where this song started playing in the set (for play-time judgement) */
+  playedFrom?: number;
 }
 
 type Lanes = Partial<Record<LaneKey, LanePt[]>>;
@@ -40,6 +50,9 @@ interface Pair {
   lockable: boolean;
   B: number;
   earliest: number;
+  /** protected moments of Out and In */
+  mA: Moment[]; mB: Moment[];
+  playedFrom: number;
 }
 
 interface Built {
@@ -47,6 +60,12 @@ interface Built {
   lengthBeats: number; tempo: TempoMap; lanes: Lanes; events: PlanEvent[]; echoBeats: number; needsStems: ('out' | 'in')[];
   overlap: [number, number]; // beats during which both decks are audible
   notes: string[];
+  /** beat at which the transition starts changing Out (effects, loops, overlap); default 0 */
+  effectBeat?: number;
+  /** deliberately uses Out's own build-up to launch the incoming drop */
+  usesBuild?: boolean;
+  link?: WordLink;
+  exception?: string;
 }
 
 /* ------------------------------------------------------------------ windows */
@@ -54,35 +73,43 @@ interface Built {
 /** Overlap starts for blends: phrase boundaries in the back half, leaving room for the whole blend. */
 function blendStarts(p: Pair, bars: number, earliest: number): number[] {
   const { a } = p; const len = (bars * p.B * 60) / p.outBpm;
-  const lo = Math.max(earliest, a.duration * 0.42);
+  const lo = Math.max(earliest, p.playedFrom + 20);
   const c = a.phrases.filter((t) => t >= lo && t + len <= a.duration - 0.25);
-  const prefer = (t: number) => -Math.abs(t - Math.max(lo, a.outro_start - (a.outro_start > a.duration - len ? len : 0)));
+  // rank by what leaving there does to the song: the swap (mid-blend) is where Out loses the lead
+  const prefer = (t: number) => timingPrelim(p, t + len / 2, t);
   if (!c.length) {
     // no full phrase fits: the last downbeat that does
     const d = a.downbeats.filter((t) => t >= earliest && t + len <= a.duration - 0.25);
     return d.length ? [d[d.length - 1]] : [];
   }
-  return c.sort((x, y) => prefer(y) - prefer(x)).slice(0, 3);
+  return c.sort((x, y) => prefer(y) - prefer(x)).slice(0, 4);
+}
+
+/** Quick timing estimate for ranking windows: moment respect + play-time satisfaction. */
+function timingPrelim(p: Pair, exit: number, effectFrom: number, usesBuild = false): number {
+  const j = judgeExit(p.a, p.mA, exit, { effectFrom, usesBuild });
+  const pt = playtime(p.a, p.mA, exit, 'adaptive', p.playedFrom);
+  return (j.hard ? -2 : 0) - j.cost + 0.6 * j.completion + pt.score;
 }
 
 /** Cut points: phrase/section boundaries where something ends, scored by structure and vocals. */
 function cutPoints(p: Pair, earliest: number, preBeats: number): number[] {
   const { a } = p; const pre = (preBeats * 60) / p.outBpm;
-  const lo = Math.max(earliest + pre, a.duration * 0.45);
+  const lo = Math.max(earliest + pre, p.playedFrom + 20);
   const cands = new Set<number>();
   for (const t of a.phrases) if (t >= lo && t <= a.duration - 1) cands.add(t);
   for (const s of a.sections) if (s.end >= lo && s.end <= a.duration - 1) cands.add(s.end);
+  for (const m of p.mA) if (m.end >= lo && m.end <= a.duration - 1) cands.add(m.end); // right as a moment finishes
   const score = (t: number) => {
     const before = sectionAt(a, t - 0.5);
     let s = phraseStrength(a, t);
-    if (before && ['chorus', 'drop'].includes(before.label)) s += 0.4;
-    if (t >= a.outro_start - 0.1) s += 0.3;
+    if (before && ['chorus', 'drop'].includes(before.label)) s += 0.2;
     // a vocal phrase still running across the cut reads as clumsy
     s -= 0.6 * barValue(a, a.vocal_curve, t + 0.1) * barValue(a, a.vocal_curve, t - 0.5);
-    return s;
+    return s + timingPrelim(p, t, t - pre);
   };
   const list = [...cands].sort((x, y) => score(y) - score(x));
-  return list.slice(0, 3);
+  return list.slice(0, 4);
 }
 
 /** Where In should enter for an overlapping blend: the start of a phrase inside its intro. */
@@ -165,7 +192,7 @@ function buildEcho(p: Pair, s: PlannerSettings, cut: number, inPos: number, echo
     technique: 'echoOut', name: 'Echo Out Into Drop', outStart: cut - (pre * 60) / p.outBpm, inStart: inPos, entryBeat: C, pivotBeat: C,
     lengthBeats: C + 3 * B, tempo: tempoAtCut(p, C, s), lanes: l,
     events: [{ beat: C, role: 'in', kind: 'play', pos: inPos }, { beat: C + 1.5, role: 'out', kind: 'stop' }],
-    echoBeats, needsStems: [], overlap: [C, C + 2],
+    echoBeats, needsStems: [], overlap: [C, C + 2], effectBeat: C - B,
     notes: [`${echoBeats === 0.75 ? 'dotted-eighth' : 'eighth-note'} echo, tempo-synced to ${p.master.toFixed(1)} BPM, captures the last beat; dry signal cut on the downbeat`],
   };
 }
@@ -185,7 +212,7 @@ function buildDrop(p: Pair, s: PlannerSettings, cut: number, inPos: number, buil
   }
   return {
     technique: 'buildDrop', name: 'Build-Up → Drop Switch', outStart, inStart: inPos, entryBeat: C, pivotBeat: C,
-    lengthBeats: C + 4 * B, tempo: tempoAtCut(p, C, s), lanes: l, events, echoBeats: 0.75, needsStems: [], overlap: [C, C],
+    lengthBeats: C + 4 * B, tempo: tempoAtCut(p, C, s), lanes: l, events, echoBeats: 0.75, needsStems: [], overlap: [C, C], effectBeat: C * 0.25,
     notes: [`${buildBars}-bar build with a rising high-pass${s.autoFx ? ', noise riser and reverb throw' : ''}${roll ? ' and a 1 → ½-beat roll' : ''}; the next track's drop hits exactly on the phrase downbeat`],
   };
 }
@@ -205,7 +232,7 @@ function buildCut(p: Pair, s: PlannerSettings, cut: number, inPos: number, opts:
   return {
     technique: 'quickCut', name: opts.backspin ? 'Backspin Cut' : opts.echo ? 'Quick Cut + Echo' : 'Hip-Hop Quick Cut',
     outStart: cut - (C * 60) / p.outBpm, inStart: inPos, entryBeat: C, pivotBeat: C, lengthBeats: C + B,
-    tempo: tempoAtCut(p, C, s), lanes: l, events, echoBeats: 0.5, needsStems: [], overlap: [C, C],
+    tempo: tempoAtCut(p, C, s), lanes: l, events, echoBeats: 0.5, needsStems: [], overlap: [C, C], effectBeat: C - (opts.backspin ? 1 : 0.5),
     notes: [opts.backspin ? 'one-beat backspin on the outgoing record, then a clean cut on the downbeat' : 'hard cut on the phrase downbeat, at the end of a vocal line'],
   };
 }
@@ -231,7 +258,7 @@ function buildRoll(p: Pair, s: PlannerSettings, cut: number, inPos: number, size
   const fmt = (x: number) => (x === 0.5 ? '½' : String(x));
   return {
     technique: 'loopRoll', name: 'Loop Roll Into Drop', outStart, inStart: inPos, entryBeat: C, pivotBeat: C, lengthBeats: C + 2 * B,
-    tempo: tempoAtCut(p, C, s), lanes: l, events, echoBeats: 0.5, needsStems: [], overlap: [C, C],
+    tempo: tempoAtCut(p, C, s), lanes: l, events, echoBeats: 0.5, needsStems: [], overlap: [C, C], effectBeat: Math.max(0, starts[0]),
     notes: [`loop roll ${sizes.map(fmt).join(' → ')} beats with a high-pass sweep, released straight into the next track`],
   };
 }
@@ -251,6 +278,134 @@ function buildMashup(p: Pair, s: PlannerSettings, start: number, inVocalPhrase: 
     events: [{ beat: 0, role: 'in', kind: 'play', pos: inVocalPhrase }, { beat: L, role: 'out', kind: 'stop' }],
     echoBeats: 0.75, needsStems: ['out', 'in'], overlap: [0, L],
     notes: [`incoming acapella over the outgoing instrumental for ${bars / 2} bars${s.creativeOverlap ? ' (creative overlap: both vocals)' : ', outgoing vocal muted'}, then the instrumentals swap on the phrase`],
+  };
+}
+
+/* ------------------------------------------------------------------ drop, tease, bridge and wordplay techniques */
+
+/** How hard a drop hits: energy and bass jump across it. */
+function dropStrength(a: Analysis, t: number): number {
+  const bar = (60 / (a.bpm || 120)) * (a.time_signature || 4);
+  const e = barMean(a, a.energy_curve, t, t + 4 * bar) - barMean(a, a.energy_curve, t - 4 * bar, t);
+  const lo = barMean(a, a.low_curve, t, t + 4 * bar) - barMean(a, a.low_curve, t - 4 * bar, t);
+  return clamp((0.5 * e) / 0.3 + (0.5 * lo) / 0.4, 0, 1.5);
+}
+
+/** Both drops hit together: Out's build plays alone, then the drops land on the same downbeat with Out's bass removed. */
+function buildDoubleDrop(p: Pair, s: PlannerSettings, outDrop: number, inDrop: number): Built {
+  const B = p.B; const C = 4 * B; const ride = 8 * B; const L = C + ride + 4 * B; const l: Lanes = {};
+  lane(l, 'xfade', [{ beat: 0, v: 0 }, { beat: C - 0.1, v: 0 }, { beat: C, v: 0.5, curve: 'step' }, { beat: C + ride, v: 0.5 }, { beat: L, v: 1, curve: 'ease' }]);
+  lane(l, 'out.eqLow', [{ beat: 0, v: 0 }, { beat: C - 0.1, v: 0 }, { beat: C, v: -1, curve: 'step' }]);
+  lane(l, 'out.eqMid', [{ beat: 0, v: 0 }, { beat: C, v: 0 }, { beat: C + ride, v: -0.4, curve: 'ease' }]);
+  lane(l, 'in.eqHigh', [{ beat: 0, v: -0.3 }, { beat: C, v: -0.3 }, { beat: C + ride, v: 0, curve: 'ease' }]);
+  if (s.autoFx) lane(l, 'riser', [{ beat: 0, v: 0 }, { beat: C, v: 0.6 * s.intensity, curve: 'ease' }, { beat: C + 0.05, v: 0, curve: 'step' }]);
+  return {
+    technique: 'doubleDrop', name: 'Double Drop', outStart: outDrop - (C * 60) / p.outBpm, inStart: inDrop, entryBeat: C, pivotBeat: C, lengthBeats: L,
+    tempo: tempoLocked(p, C + ride, L, s.autoTempo), lanes: l,
+    events: [{ beat: C, role: 'in', kind: 'play', pos: inDrop }, { beat: L, role: 'out', kind: 'stop' }],
+    echoBeats: 0.75, needsStems: [], overlap: [C, L], effectBeat: C,
+    notes: [`both drops hit on the same downbeat (${fmtTime(outDrop)} and ${fmtTime(inDrop)}); the outgoing bass is removed so only one kick and bassline drive the floor, then the outgoing track fades after 8 bars`],
+  };
+}
+
+/** Build tension, pull everything out for one beat (the fake-out), then land the incoming drop. */
+function buildFakeOut(p: Pair, s: PlannerSettings, cut: number, inPos: number): Built {
+  const B = p.B; const C = 4 * B; const l: Lanes = {}; const outStart = cut - (C * 60) / p.outBpm;
+  lane(l, 'out.filter', [{ beat: 0, v: 0 }, { beat: C - 1, v: 0.55, curve: 'ease' }]);
+  lane(l, 'out.fader', [{ beat: 0, v: 1 }, { beat: C - 1.02, v: 1 }, { beat: C - 1, v: 0, curve: 'step' }]);
+  if (s.autoFx) lane(l, 'riser', [{ beat: 0, v: 0 }, { beat: C - 1.02, v: 0.8 * s.intensity, curve: 'ease' }, { beat: C - 1, v: 0, curve: 'step' }]);
+  lane(l, 'xfade', [{ beat: 0, v: 0 }, { beat: C, v: 1, curve: 'step' }]);
+  return {
+    technique: 'fakeOut', name: 'Fake-Out Drop', outStart, inStart: inPos, entryBeat: C, pivotBeat: C, lengthBeats: C + 2 * B,
+    tempo: tempoAtCut(p, C, s), lanes: l,
+    events: [{ beat: C - 1, role: 'out', kind: 'stop' }, { beat: C, role: 'in', kind: 'play', pos: inPos }],
+    echoBeats: 0.5, needsStems: [], overlap: [C, C], effectBeat: 0,
+    notes: ['4-bar high-pass build, then one beat of total silence where the drop is expected, then the incoming drop lands on the downbeat'],
+  };
+}
+
+/** Tease the incoming hook for 2 bars under the outgoing track, go back, then cut into that hook 8 bars later. */
+function buildTease(p: Pair, s: PlannerSettings, cut: number, inHook: number): Built {
+  const B = p.B; const T = 2 * B; const C = 8 * B; const l: Lanes = {}; const outStart = cut - (C * 60) / p.outBpm;
+  lane(l, 'xfade', [{ beat: 0, v: 0 }, { beat: 0.25, v: 0.38, curve: 'ease' }, { beat: T - 0.5, v: 0.38 }, { beat: T, v: 0, curve: 'ease' }, { beat: C - 0.05, v: 0 }, { beat: C, v: 1, curve: 'step' }]);
+  lane(l, 'in.eqLow', [{ beat: 0, v: -1 }, { beat: C - 0.05, v: -1 }, { beat: C, v: 0, curve: 'step' }]);
+  lane(l, 'out.echoSend', [{ beat: 0, v: 0 }, { beat: C - 1, v: 0 }, { beat: C - 0.25, v: 0.7, curve: 'ease' }, { beat: C + 0.5, v: 0 }]);
+  lane(l, 'out.echoFb', [{ beat: 0, v: 0.45 }, { beat: C, v: 0.55 }]);
+  return {
+    technique: 'tease', name: 'Tease → Echo Cut', outStart, inStart: inHook, entryBeat: 0, pivotBeat: C, lengthBeats: C + 2 * B,
+    tempo: tempoAtCut(p, C, s), lanes: l,
+    events: [{ beat: 0, role: 'in', kind: 'play', pos: inHook }, { beat: T, role: 'in', kind: 'stop' }, { beat: C, role: 'in', kind: 'play', pos: inHook }, { beat: C + 0.5, role: 'out', kind: 'stop' }],
+    echoBeats: 0.75, needsStems: [], overlap: [0, T], effectBeat: 0,
+    notes: [`teases 2 bars of the incoming hook (bass removed, low level), returns to the current song, then echoes out and drops that same hook at ${fmtTime(inHook)} 8 bars later`],
+  };
+}
+
+/** Very different tempi: loop the outgoing bar while the tempo glides to the new BPM, then drop the incoming track. */
+function buildTempoBridge(p: Pair, s: PlannerSettings, cut: number, inPos: number): Built {
+  const B = p.B; const R = 4 * B; const C = R + B; const l: Lanes = {}; const outStart = cut - (C * 60) / p.outBpm;
+  const src = outPosAt(p, outStart, 0);
+  lane(l, 'out.filter', [{ beat: 0, v: 0 }, { beat: B, v: 0 }, { beat: C, v: 0.45, curve: 'ease' }]);
+  lane(l, 'xfade', [{ beat: 0, v: 0 }, { beat: C, v: 1, curve: 'step' }]);
+  if (s.autoFx) lane(l, 'out.reverbSend', [{ beat: 0, v: 0 }, { beat: C - 1, v: 0 }, { beat: C, v: 0.5, curve: 'ease' }, { beat: C + 0.25, v: 0 }]);
+  return {
+    technique: 'tempoBridge', name: 'Tempo Bridge', outStart, inStart: inPos, entryBeat: C, pivotBeat: C, lengthBeats: C + 2 * B,
+    tempo: { start: p.master, end: p.inBpm, rampFrom: B, rampTo: C }, lanes: l,
+    events: [{ beat: B, role: 'out', kind: 'loop', start: src, beats: B }, { beat: C, role: 'out', kind: 'loopOff' }, { beat: C, role: 'out', kind: 'stop' }, { beat: C, role: 'in', kind: 'play', pos: inPos }],
+    echoBeats: 0.5, needsStems: [], overlap: [C, C], effectBeat: B,
+    notes: [`loops one bar and glides ${p.master.toFixed(1)} → ${p.inBpm.toFixed(1)} BPM over 4 bars under a closing high-pass, so the incoming track starts at its own tempo with no jump`],
+  };
+}
+
+function floorBeatIndex(arr: number[], t: number): number { let i = -1; for (let k = 0; k < arr.length && arr[k] <= t; k++) i = k; return i; }
+
+/**
+ * Wordplay hand-off. A plays up to the end of its hand-off word (optionally echoed); B enters on its last beat
+ * before the matching line, so the landing word sits exactly where it does in B's own groove. B's bass waits
+ * for the first downbeat after its line starts.
+ */
+function buildWordplay(p: Pair, s: PlannerSettings, link: WordLink, echo: boolean): Built | null {
+  const { a, b } = p; const B = p.B;
+  const handoff = link.out[link.out.length - 1];
+  const lineStart = link.inn[0];
+  const bi = floorBeatIndex(b.beats, lineStart.start - 0.02); if (bi < 0) return null;
+  const bBeat = b.beats[bi];
+  const leadBeats = ((lineStart.start - bBeat) * p.inBpm) / 60; // B's pickup before its first word, in beats
+  // first Out beat where B's line would start after A's hand-off word has ended
+  const aj = a.beats.findIndex((t) => t + (leadBeats * 60) / p.outBpm >= handoff.end + 0.06);
+  if (aj < 0) return null;
+  const cutT = a.beats[aj];
+  const gapBeats = ((cutT - handoff.end) * p.outBpm) / 60 + leadBeats;
+  if (gapBeats > 2.25) return null; // too long a hole: the ear no longer connects the words
+  const C = 2 * B; const outStart = cutT - (C * 60) / p.outBpm;
+  const handEndBeat = C - ((cutT - handoff.end) * p.outBpm) / 60;
+  const stopBeat = Math.max(C, handEndBeat + 0.15);
+  const l: Lanes = {};
+  lane(l, 'xfade', [{ beat: 0, v: 0 }, { beat: C, v: 1, curve: 'step' }]);
+  // Out's fader carries its last word to the end even if the crossfader already moved
+  lane(l, 'out.fader', [{ beat: 0, v: 1 }, { beat: stopBeat - 0.05, v: 1 }, { beat: stopBeat, v: 0, curve: 'ease' }]);
+  lane(l, 'out.eqLow', [{ beat: 0, v: 0 }, { beat: C - 0.1, v: 0 }, { beat: C, v: -1, curve: 'step' }]);
+  const lineBeat = C + leadBeats;
+  const bassBeat = Math.ceil((lineBeat + 0.01) / B) * B;
+  lane(l, 'in.eqLow', [{ beat: 0, v: -1 }, { beat: bassBeat - 0.05, v: -1 }, { beat: bassBeat, v: 0, curve: 'step' }]);
+  if (echo) {
+    const hs = C - ((cutT - handoff.start) * p.outBpm) / 60;
+    lane(l, 'out.echoSend', [{ beat: 0, v: 0 }, { beat: Math.max(0, hs - 0.05), v: 0 }, { beat: hs, v: 0.8, curve: 'step' }, { beat: stopBeat, v: 0.8 }, { beat: stopBeat + 0.25, v: 0 }]);
+    lane(l, 'out.echoFb', [{ beat: 0, v: 0.5 }, { beat: stopBeat, v: 0.55 }]);
+  }
+  const say = (ws: { w: string }[]) => ws.map((w) => w.w.trim()).join(' ');
+  const kindName = { phrase: 'phrase hand-off', exact: 'matching word', repeat: 'repeated word', theme: 'thematic link', response: 'call and response' }[link.kind];
+  return {
+    technique: 'wordplay', name: `Wordplay${echo ? ' + Echo' : ''}: “${handoff.w.trim()}” → “${link.landing.w.trim()}”`,
+    outStart, inStart: bBeat, entryBeat: C, pivotBeat: C, lengthBeats: C + 2 * B,
+    tempo: tempoAtCut(p, C, s), lanes: l,
+    events: [{ beat: C, role: 'in', kind: 'play', pos: bBeat }, { beat: stopBeat, role: 'out', kind: 'stop' }],
+    echoBeats: 0.5, needsStems: [], overlap: [C, stopBeat], effectBeat: echo ? C - 1 : C,
+    link,
+    notes: [
+      `${kindName}: ${link.text} (transcription confidence ${Math.round(link.confidence * 100)}%)`,
+      `A sings “${say(link.out)}” ending at ${fmtTime(handoff.end)}; B's line “${say(link.inn)}” (from ${fmtTime(lineStart.start)}) follows ${gapBeats.toFixed(2)} beats later on B's own groove`,
+      `${echo ? 'the hand-off word is echoed; ' : ''}B enters on the beat before its line, bass held back until the next downbeat`,
+    ],
   };
 }
 
@@ -313,32 +468,57 @@ function genreScore(a?: string | null, b?: string | null, tolerance = 0.4): numb
   return 0.35 + 0.6 * tolerance;
 }
 
-function score(p: Pair, b: Built, input: PlanInput): { total: number; br: ScoreBreakdown; reasons: string[] } {
+function score(p: Pair, b: Built, input: PlanInput): { total: number; br: ScoreBreakdown; reasons: string[]; exception?: string } | null {
   const { a, b: bb } = p; const st = input.style; const s = input.settings;
   const overlapping = b.overlap[1] - b.overlap[0] > p.B;
   const reasons: string[] = [];
   const tm = tempoMatch(p.outBpm, bb.bpm ?? 120);
   const tRaw = tempoScore(p.master, p.inBpm, st.maxStretch);
-  const tempo = overlapping || p.lockable ? tRaw : 0.75 + 0.25 * tRaw;
+  const tempo = overlapping || p.lockable || b.technique === 'tempoBridge' ? (b.technique === 'tempoBridge' ? 0.8 : tRaw) : 0.75 + 0.25 * tRaw;
   const pct = ((p.inBpm / p.master - 1) * 100);
-  reasons.push(`${p.master.toFixed(1)} → ${(bb.bpm ?? 0).toFixed(1)} BPM${tm.mult !== 1 ? ` (${tm.mult === 2 ? 'double' : 'half'}-time)` : ''}: ${p.lockable && (overlapping || s.autoTempo) ? `phase-locked, ${pct >= 0 ? '+' : ''}${pct.toFixed(1)}% tempo glide` : 'tempo jump on the cut'}`);
+  reasons.push(`${p.master.toFixed(1)} → ${(bb.bpm ?? 0).toFixed(1)} BPM${tm.mult !== 1 ? ` (${tm.mult === 2 ? 'double' : 'half'}-time)` : ''}: ${b.technique === 'tempoBridge' ? 'tempo glides across a looped bar' : p.lockable && (overlapping || s.autoTempo) ? `phase-locked, ${pct >= 0 ? '+' : ''}${pct.toFixed(1)}% tempo glide` : 'tempo jump on the cut'}`);
 
   const h = harmonicScore(a.key?.camelot, bb.key?.camelot);
   const harmonic = overlapping ? h : 0.6 + 0.4 * h;
   reasons.push(`${a.key?.camelot ?? '?'} → ${bb.key?.camelot ?? '?'}: ${keyRelation(a.key?.camelot, bb.key?.camelot)}${overlapping ? '' : ' (no overlap, so key matters less)'}`);
+  if (b.technique === 'doubleDrop' && h < 0.6) return null; // two drops at once in clashing keys
 
   const pivotOutT = b.outStart + (b.pivotBeat * 60) / p.outBpm;
-  const eOut = barMean(a, a.energy_curve, pivotOutT - 16, pivotOutT) || a.energy / 10;
   const inPivot = b.inStart + ((b.pivotBeat - b.entryBeat) * 60) / p.inBpm;
-  const eIn = barMean(bb, bb.energy_curve, inPivot, inPivot + 16) || bb.energy / 10;
   const energy = clamp(1 - Math.abs(a.energy - bb.energy) / 6);
   const want = s.energyDirection;
   const delta = clamp((bb.energy - a.energy) / 3, -1, 1);
   const direction = clamp(1 - Math.abs(delta - want) / 1.5);
   reasons.push(`energy ${a.energy.toFixed(1)} → ${bb.energy.toFixed(1)} (${delta > 0.15 ? 'lifts' : delta < -0.15 ? 'drops' : 'holds'} the floor${want > 0.2 ? '; style wants it rising' : want < -0.2 ? '; style wants it easing' : ''})`);
 
-  const phrase = Math.sqrt(phraseStrength(a, pivotOutT) * Math.max(0.3, phraseStrength(bb, inPivot)));
+  // wordplay cuts on a sung line, not a phrase boundary: judge how B's line sits on B's own grid instead
+  const phrase = b.link ? 0.7 + 0.3 * Math.max(phraseStrength(bb, b.inStart), bb.downbeats.some((d) => Math.abs(d - b.inStart) < 0.03) ? 1 : 0.5)
+    : Math.sqrt(phraseStrength(a, pivotOutT) * Math.max(0.3, phraseStrength(bb, inPivot)));
   reasons.push(`pivot on ${phraseStrength(a, pivotOutT) >= 1 ? 'an 8-bar phrase boundary' : phraseStrength(a, pivotOutT) >= 0.7 ? 'a 4-bar boundary' : 'a downbeat'} at ${fmtTime(pivotOutT)}`);
+
+  /* ---- WHEN: protected moments and play time ---- */
+  const exitBeat = b.technique === 'doubleDrop' || overlapping ? Math.max(b.pivotBeat, b.overlap[1] - 4 * p.B) : b.pivotBeat;
+  const exitT = b.outStart + (exitBeat * 60) / p.outBpm;
+  const effectT = b.outStart + ((b.effectBeat ?? 0) * 60) / p.outBpm;
+  const j = judgeExit(a, p.mA, exitT, { effectFrom: effectT, usesBuild: b.usesBuild, words: input.lyrics?.out?.words });
+  let exception: string | undefined;
+  let timingCost = j.cost;
+  // replacing A's own drop with B's (build-to-drop, fake-out) is only worth it if B's drop hits harder
+  const aDropAtExit = a.drops.find((d) => Math.abs(d - exitT) < (60 / p.outBpm) * p.B * 1.05);
+  if (aDropAtExit != null && ['buildDrop', 'fakeOut', 'loopRoll', 'creative'].includes(b.technique)) {
+    const sa = dropStrength(a, aDropAtExit); const sb = bb.drops.some((d) => Math.abs(d - inPivot) < 0.2) ? dropStrength(bb, inPivot) : 0;
+    if (sb >= sa * 0.9 && sb > 0.25) { exception = `uses A's build to launch B's drop: B's drop hits ${sb >= sa ? 'harder' : 'about as hard'} (${sb.toFixed(2)} vs ${sa.toFixed(2)})`; timingCost = Math.max(0, timingCost - 0.5); }
+    else { timingCost += 0.5; reasons.push(`A's own drop at ${fmtTime(aDropAtExit)} is stronger than what replaces it`); }
+  }
+  // a strong lyrical hand-off at the end of a sung line may end a chorus early, but only on (about) its last line
+  if (b.link && j.hard && b.link.quality >= 0.8 && (j.wordsLeft ?? 99) <= 7) { exception = `deliberate lyrical hand-off at the end of a sung line (${j.notes[0] ?? 'inside a protected section'})`; timingCost *= 0.5; }
+  if (j.hard && !exception) return null;
+  const timing = clamp(1 - 0.8 * timingCost + 0.3 * j.completion);
+  for (const n of j.notes.slice(0, 2)) reasons.push(n);
+  if (exception) reasons.push(exception);
+  const pt = playtime(a, p.mA, exitT, s.mixLength ?? 'adaptive', p.playedFrom);
+  if (pt.score <= 0) return null;
+  reasons.push(...pt.notes.slice(0, 2));
 
   let vocal = 1;
   if (overlapping) {
@@ -352,33 +532,88 @@ function score(p: Pair, b: Built, input: PlanInput): { total: number; br: ScoreB
     }
     vocal = 1 - worst * s.vocalAvoid;
     reasons.push(worst > 0.3 ? `vocal overlap risk ${(worst * 100).toFixed(0)}%` : 'no clashing vocals during the overlap');
-  } else {
+  } else if (b.technique !== 'wordplay') {
     const cutT = b.outStart + (b.entryBeat * 60) / p.outBpm;
     const across = barValue(a, a.vocal_curve, cutT - 0.3) * barValue(a, a.vocal_curve, cutT + 0.3);
     vocal = 1 - across * s.vocalAvoid * 0.8;
-    if (across > 0.3) reasons.push('cuts while a vocal line is still running');
+    // with lyrics we know exactly whether a word is being cut
+    const words = input.lyrics?.out?.words;
+    if (words?.length) {
+      const stopEv = b.events.find((e) => e.role === 'out' && (e.kind === 'stop' || e.kind === 'spin'));
+      const stopT = b.outStart + (((stopEv?.beat ?? b.entryBeat)) * 60) / p.outBpm;
+      const clipped = words.find((w) => w.start < stopT - 0.05 && w.end > stopT + 0.05 && w.p > 0.5);
+      if (clipped) { vocal = Math.min(vocal, 0.35); reasons.push(`cuts the word “${clipped.w.trim()}” in half`); }
+      else vocal = Math.max(vocal, 0.85);
+    } else if (across > 0.3) reasons.push('cuts while a vocal line is still running');
   }
 
   const genre = genreScore(a.genre, bb.genre, st.genreMix);
-  const posFrac = pivotOutT / a.duration;
-  const window = clamp(0.4 + 0.6 * clamp((posFrac - 0.45) / 0.4)) * (pivotOutT >= a.outro_start - 1 ? 1 : 0.85);
   const preference = st.weights[b.technique as keyof StyleProfile['weights']] ?? 0.4;
   let drop = 0;
   if (bb.drops.some((d) => Math.abs(d - inPivot) < 0.1)) { drop = s.dropPriority; reasons.push(`lands on the incoming drop at ${fmtTime(inPivot)}`); }
+  // where the next track arrives: on its chorus/drop > at a section start > on a phrase inside a section
+  const inSec = bb.sections.find((x) => Math.abs(x.start - inPivot) < 0.15);
+  const arrival = b.link ? 0.8 : inSec ? (['chorus', 'drop'].includes(inSec.label) ? 1 : 0.6) : 0.3;
+  if (inSec && inSec.label === 'chorus' && !drop) reasons.push(`arrives right on the incoming chorus at ${fmtTime(inPivot)}`);
 
-  const br: ScoreBreakdown = { tempo, harmonic, energy, phrase, vocal, genre, window, direction, preference };
-  const hw = 0.08 + 0.12 * s.harmonic;
-  const total = tempo * 0.15 + harmonic * hw + energy * 0.06 + phrase * 0.12 + vocal * 0.12 + genre * 0.05 + window * 0.1 + direction * 0.08 + preference * 0.2 + drop * 0.08;
-  void eOut; void eIn;
-  return { total, br, reasons };
+  // variety across the set: don't keep doing the same thing
+  const recent = input.recent ?? [];
+  let variety = 0;
+  if (recent.length && recent[recent.length - 1] === b.technique) variety += 0.07;
+  variety += 0.025 * recent.slice(-4).filter((t) => t === b.technique).length;
+  if ((b.technique === 'echoOut' || b.name.includes('Backspin')) && recent.slice(-3).some((t) => t === 'echoOut' || t === 'quickCut')) variety += 0.02;
+  if (variety > 0.05) reasons.push(`${TECHNIQUE_LABEL[b.technique]} was used recently, so it is ranked lower for variety`);
+  // more effects is not better: penalise stacking
+  const fx = (['out.echoSend', 'out.reverbSend', 'riser', 'out.filter', 'in.filter'] as LaneKey[]).filter((k) => b.lanes[k]).length + (b.events.some((e) => e.kind === 'loop') ? 1 : 0) + (b.events.some((e) => e.kind === 'spin') ? 1 : 0);
+  const fxPenalty = Math.max(0, fx - 3) * 0.03;
+  const learned = clamp(input.feedback?.[b.variant ? `creative:${b.variant}` : b.technique] ?? input.feedback?.[b.technique] ?? 0, -1, 1);
+  if (Math.abs(learned) > 0.15) reasons.push(`your ratings ${learned > 0 ? 'favour' : 'disfavour'} ${TECHNIQUE_LABEL[b.technique]}`);
+  const wq = b.link ? b.link.quality : undefined;
+
+  const br: ScoreBreakdown = { tempo, harmonic, energy, phrase, vocal, genre, window: pt.score, direction, preference, timing, playtime: pt.score, wordplay: wq };
+  const hw = 0.06 + 0.1 * s.harmonic;
+  const total = tempo * 0.12 + harmonic * hw + energy * 0.05 + phrase * 0.1 + vocal * 0.11 + genre * 0.04 + pt.score * 0.1 + timing * 0.17
+    + direction * 0.06 + preference * 0.14 + drop * 0.06 + arrival * 0.04 + (wq ?? 0) * 0.16 - variety - fxPenalty + 0.06 * learned;
+  return { total, br, reasons, exception };
+}
+
+/** Human-readable steps derived from what the plan will actually do. */
+export function planSteps(plan: TransitionPlan): string[] {
+  const bars = (beat: number) => { const b = beat / plan.beatsPerBar; return Number.isInteger(b) ? `bar ${b + 1}` : `bar ${Math.floor(b) + 1} beat ${Math.round((b % 1) * plan.beatsPerBar) + 1}`; };
+  const outAt = (beat: number) => fmtTime(plan.outStart + (beat * 60) / plan.outBpm);
+  const items: { beat: number; text: string }[] = [];
+  for (const e of plan.events) {
+    if (e.kind === 'play' && e.role === 'in') items.push({ beat: e.beat, text: `start the next track at ${fmtTime(e.pos)} of it` });
+    if (e.kind === 'stop' && e.role === 'in') items.push({ beat: e.beat, text: 'stop the next track again (end of tease)' });
+    if (e.kind === 'stop' && e.role === 'out') items.push({ beat: e.beat, text: `stop the current track (${outAt(e.beat)})` });
+    if (e.kind === 'loop') items.push({ beat: e.beat, text: `loop ${e.beats === 0.5 ? '½' : e.beats} beat${e.beats === 1 ? '' : 's'} of the current track` });
+    if (e.kind === 'loopOff') items.push({ beat: e.beat, text: 'release the loop' });
+    if (e.kind === 'spin') items.push({ beat: e.beat, text: `${e.spin} the current record over ${e.beats} beat${e.beats === 1 ? '' : 's'}` });
+  }
+  const L = plan.lanes;
+  const firstAbove = (k: LaneKey, thr: number) => L[k]?.find((p) => p.v > thr);
+  const firstBelow = (k: LaneKey, thr: number) => L[k]?.find((p) => p.v < thr);
+  const e = firstAbove('out.echoSend', 0.3); if (e) items.push({ beat: e.beat, text: `tempo-synced echo throw on the current track (${plan.echoBeats === 0.75 ? 'dotted ⅛' : plan.echoBeats === 0.5 ? '⅛' : `${plan.echoBeats} beat`})` });
+  const r = firstAbove('out.reverbSend', 0.3); if (r) items.push({ beat: r.beat, text: 'reverb throw on the current track' });
+  const f = firstAbove('out.filter', 0.2); if (f) items.push({ beat: Math.max(0, (L['out.filter']?.[1]?.beat ?? 0)), text: 'sweep a high-pass filter up on the current track' });
+  const ri = firstAbove('riser', 0.1); if (ri) items.push({ beat: L.riser?.[0]?.beat ?? 0, text: 'bring up the noise riser' });
+  const ok = firstBelow('out.eqLow', -0.5); if (ok) items.push({ beat: ok.beat, text: 'remove the current track\'s bass' });
+  const ik = L['in.eqLow']; if (ik && ik[0]?.v < -0.5) { const back = ik.find((p) => p.v > -0.1); items.push({ beat: ik[0].beat, text: 'next track starts with its bass removed' }); if (back) items.push({ beat: back.beat, text: 'bring in the next track\'s full bass' }); }
+  const of = L['out.fader']?.find((p, i, arr) => i > 0 && p.v < 0.1 && arr[i - 1].v > 0.9); if (of) items.push({ beat: of.beat, text: plan.technique === 'fakeOut' ? 'pull everything out for one beat (fake-out)' : 'close the current channel fader' });
+  const x = L.xfade ?? [];
+  for (let i = 1; i < x.length; i++) {
+    if (x[i].curve === 'step' && x[i].v >= 0.99 && x[i - 1].v < 0.99) items.push({ beat: x[i].beat, text: 'cut the crossfader to the next track' });
+    else if (x[i].v >= 0.99 && x[i - 1].v < 0.99) items.push({ beat: x[i - 1].beat, text: `fade across to the next track over ${Math.round((x[i].beat - x[i - 1].beat) / plan.beatsPerBar)} bars` });
+  }
+  return items.sort((a1, b1) => a1.beat - b1.beat).filter((it, i, arr) => arr.findIndex((y) => y.text === it.text) === i).map((it) => `${bars(it.beat)} (${outAt(it.beat)}): ${it.text}`);
 }
 
 /* ------------------------------------------------------------------ public API */
 
 let planCounter = 0;
 
-function finalize(p: Pair, b: Built, sc: ReturnType<typeof score>, input: PlanInput): TransitionPlan {
-  return {
+function finalize(p: Pair, b: Built, sc: NonNullable<ReturnType<typeof score>>, input: PlanInput): TransitionPlan {
+  const plan: TransitionPlan = {
     id: `plan-${Date.now().toString(36)}-${(planCounter++).toString(36)}`,
     technique: b.technique, variant: b.variant, name: b.name,
     summary: b.notes.join('. '), reasons: [...b.notes, ...sc.reasons],
@@ -387,7 +622,11 @@ function finalize(p: Pair, b: Built, sc: ReturnType<typeof score>, input: PlanIn
     outStart: b.outStart, inStart: b.inStart, entryBeat: b.entryBeat, pivotBeat: b.pivotBeat, lengthBeats: b.lengthBeats,
     beatsPerBar: p.B, tempo: b.tempo, lanes: b.lanes, events: b.events, echoBeats: b.echoBeats, needsStems: b.needsStems,
     creativity: input.settings.creativity,
+    exception: sc.exception,
+    link: b.link ? { kind: b.link.kind, outWords: b.link.out, inWords: b.link.inn, confidence: b.link.confidence, text: b.link.text } : undefined,
   };
+  plan.steps = planSteps(plan);
+  return plan;
 }
 
 function valid(p: Pair, b: Built): boolean {
@@ -399,6 +638,8 @@ function valid(p: Pair, b: Built): boolean {
   void outEnd;
   return inEnd < p.b.duration - 2;
 }
+
+export const ALL_TECHNIQUES: Technique[] = ['blend', 'bassSwap', 'echoOut', 'buildDrop', 'quickCut', 'mashup', 'loopRoll', 'creative', 'doubleDrop', 'fakeOut', 'tease', 'tempoBridge', 'wordplay'];
 
 /** Time-based crossfade used when either track has no usable beat grid. */
 export function fallbackPlan(out: Track, inn: Track, earliest = 0): TransitionPlan {
@@ -440,8 +681,8 @@ export function planCandidates(input: PlanInput): TransitionPlan[] {
   const tm = tempoMatch(master, b.bpm!);
   const inBpm = b.bpm! * tm.mult;
   const lockable = tm.delta <= style.maxStretch + 0.005;
-  const p: Pair = { a, b, out, inn, outBpm, master, inBpm, inMult: tm.mult, lockable, B: a.time_signature || 4, earliest };
-  const allowed = new Set<Technique>(s.allowed ?? ['blend', 'bassSwap', 'echoOut', 'buildDrop', 'quickCut', 'mashup', 'loopRoll', 'creative']);
+  const p: Pair = { a, b, out, inn, outBpm, master, inBpm, inMult: tm.mult, lockable, B: a.time_signature || 4, earliest, mA: protectedMoments(a), mB: protectedMoments(b), playedFrom: input.playedFrom ?? 0 };
+  const allowed = new Set<Technique>(s.allowed ?? ALL_TECHNIQUES);
   const stems = !!(input.stemsReady?.out && input.stemsReady?.in);
   const bars = s.durationBars ?? style.bars;
   const built: Built[] = [];
@@ -479,7 +720,7 @@ export function planCandidates(input: PlanInput): TransitionPlan[] {
     const realBuilds = a.builds.filter((x) => x.drop > Math.max(earliest + 4, a.duration * 0.4));
     for (const bd of realBuilds) {
       const barsLen = Math.round(((bd.end - bd.start) * outBpm) / 60 / p.B);
-      for (const imp of impacts.slice(0, 2)) add(buildDrop(p, s, bd.drop, imp.t, Math.max(4, Math.min(16, barsLen)), s.intensity > 0.5 && s.autoFx));
+      for (const imp of impacts.slice(0, 2)) { const x = buildDrop(p, s, bd.drop, imp.t, Math.max(4, Math.min(16, barsLen)), s.intensity > 0.5 && s.autoFx); x.usesBuild = true; add(x); }
     }
     if (!realBuilds.length) for (const c of cuts.slice(0, 2)) add(buildDrop(p, s, c, impacts[0].t, 8, s.intensity > 0.5 && s.autoFx));
   }
@@ -487,8 +728,26 @@ export function planCandidates(input: PlanInput): TransitionPlan[] {
     for (let k = 0; k < 3; k++) add(buildCreative(p, s, r, { start: blendStarts(p, 16, earliest)[0] ?? null, cut: cuts[k % Math.max(1, cuts.length)] ?? null, inIntro, inImpact: impacts[0].t, inVocal: vocalPhrase, stems }));
   }
 
+  const dropImpacts = impacts.filter((x) => b.drops.some((d) => Math.abs(d - x.t) < 0.05));
+  if (allowed.has('fakeOut') && s.autoFx && dropImpacts.length) for (const c of cuts.slice(0, 2)) add(buildFakeOut(p, s, c, dropImpacts[0].t));
+  if (allowed.has('doubleDrop') && lockable && b.drops.length) {
+    for (const d of a.drops.filter((x) => x > earliest + (8 * p.B * 60) / outBpm).slice(0, 2)) add(buildDoubleDrop(p, s, d, b.drops[0]));
+  }
+  if (allowed.has('tease') && lockable) {
+    const hook = b.sections.find((x) => (x.label === 'chorus' || x.label === 'drop') && x.start > 4)?.start ?? b.drops[0];
+    if (hook != null) for (const c of cuts.slice(0, 2)) add(buildTease(p, s, c, hook));
+  }
+  if (allowed.has('tempoBridge') && !lockable && tm.delta <= 0.25) for (const c of cuts.slice(0, 2)) for (const imp of impacts.slice(0, 2)) add(buildTempoBridge(p, s, c, imp.t));
+  // wordplay: only from real transcribed words
+  const wmode = s.wordplay ?? 'creative';
+  if (allowed.has('wordplay') && wmode !== 'off' && input.lyrics?.out?.words?.length && input.lyrics?.in?.words?.length) {
+    const links = findLinks(input.lyrics.out, input.lyrics.in, wmode, { earliestA: Math.max(earliest + (2 * p.B * 60) / outBpm, p.playedFrom + 20), durA: a.duration, durB: b.duration });
+    for (const l of links.slice(0, 8)) { add(buildWordplay(p, s, l, false)); if (s.autoFx) add(buildWordplay(p, s, l, true)); }
+  }
+
   if (!built.length) return [fallbackPlan(out, inn, earliest)];
-  const scored = built.map((x) => { const sc = score(p, x, input); return finalize(p, x, sc, input); });
+  const scored = built.flatMap((x) => { const sc = score(p, x, input); return sc ? [finalize(p, x, sc, input)] : []; });
+  if (!scored.length) return [fallbackPlan(out, inn, earliest)];
   scored.sort((x, y) => y.score - x.score);
   return scored;
 }

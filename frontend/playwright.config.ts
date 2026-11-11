@@ -23,6 +23,6 @@ export default defineConfig({
     url: 'http://127.0.0.1:8799/api/health',
     reuseExistingServer: true,
     timeout: 120_000,
-    env: { MIXR_DATA: path.join(backend, 'data-e2e') },
+    env: { MIXR_DATA: path.join(backend, 'data-e2e'), MIXR_MODELS: path.join(backend, 'data', 'models') },
   },
 });
