@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { WEB } from './api';
 import { rt } from './app/runtime';
 import { boot } from './app/sync';
@@ -113,6 +113,7 @@ export default function App() {
     if (navigator.userAgent.includes('Electron')) void rt.start().catch(() => undefined);
   }, []);
   useKeyboard();
+  const [big, setBig] = useState(false);
   return (
     <div className={`grid h-full gap-2 overflow-y-auto bg-[radial-gradient(ellipse_at_top,_#141a2a_0%,_#07080b_60%)] p-2 ${perf ? 'grid-rows-[auto_minmax(200px,1fr)_auto]' : 'grid-rows-[auto_minmax(130px,19vh)_auto_minmax(240px,1fr)]'}`}>
       <Header />
@@ -122,10 +123,11 @@ export default function App() {
         <Mixer />
         <Deck deck={1} />
       </div>
-      {!perf && <div className="panel flex min-h-0 flex-col">
+      {!perf && <div className={`panel flex min-h-0 flex-col ${big ? 'fixed inset-x-2 bottom-2 top-[52px] z-30 !bg-ink-950 shadow-panel' : ''}`}>
         <div className="flex border-b border-ink-700 px-2">
           {TABS.map((t) => <button key={t.id} className={`tab ${tab === t.id ? 'tab-on' : ''}`} onClick={() => set({ tab: t.id })}>{t.label}</button>)}
           <div className="ml-auto self-center text-[9px] text-ink-500">Q/W/E play·cue·sync A — P/O/I B — 1-4 / 7-0 hot cues — ←→ xfader — Esc take over</div>
+          <button className="btn my-1 ml-2 !py-0" title={big ? 'Back to the decks (they keep playing)' : 'Give this panel the whole window (the decks keep playing)'} onClick={() => setBig(!big)}>{big ? '⤡ Shrink' : '⤢ Expand'}</button>
         </div>
         <div className="min-h-0 flex-1 p-2">
           {tab === 'library' && <Library />}

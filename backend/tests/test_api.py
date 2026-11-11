@@ -61,7 +61,7 @@ def test_file_deleted_outside_app_leaves_library(tmp_path):
     tid = c.post("/api/tracks", files=[("files", ("song.wav", wav.read_bytes(), "audio/wav"))]).json()[0]["id"]
     wait_ready(c, tid)
     assert [t["id"] for t in c.get("/api/tracks").json()] == [tid]
-    for f in (tmp_path / "data" / "library").iterdir():
+    for f in (tmp_path / "data" / "music").iterdir():
         f.unlink()  # the user deletes the file in File Explorer
     assert c.get("/api/tracks").json() == []
 
@@ -119,3 +119,61 @@ def test_lyrics_endpoints_store_and_correct(tmp_path):
     # deleting the track removes its lyrics
     c.delete(f"/api/tracks/{tid}")
     assert c.get("/api/tracks").json() == []
+
+
+def test_music_folder_add_rename_delete(tmp_path, monkeypatch):
+    """Songs live in the music folder under real names; Explorer adds/renames/deletes are followed."""
+    import os
+    monkeypatch.setenv("MIXR_WATCH_MUSIC", "0")
+    music = tmp_path / "Music"
+    monkeypatch.setenv("MIXR_MUSIC", str(music))
+    wav = tmp_path / "My Song.wav"
+    small_song(wav)
+    c = make_client(tmp_path)
+    tid = c.post("/api/tracks", files=[("files", ("My Song.wav", wav.read_bytes(), "audio/wav"))]).json()[0]["id"]
+    wait_ready(c, tid)
+    assert (music / "My Song.wav").exists()  # uploads land in the music folder under their own name
+    assert c.get("/api/library/folder").json()["path"] == str(music)
+    # the user drops a new song into the folder in Explorer
+    other = music / "Dropped In.wav"
+    small_song(other, bpm=128.0, seed=9)
+    old = time.time() - 10
+    os.utime(other, (old, old))
+    r = c.post("/api/library/scan").json()
+    assert r["added"] == 1
+    titles = {t["title"]: t for t in c.get("/api/tracks").json()}
+    assert "Dropped In" in titles
+    wait_ready(c, titles["Dropped In"]["id"])
+    # renamed in Explorer: same song, same analysis, new path
+    (music / "Dropped In.wav").rename(music / "Renamed.wav")
+    r = c.post("/api/library/scan").json()
+    assert r["renamed"] == 1 and r["added"] == 0
+    assert len(c.get("/api/tracks").json()) == 2
+    # deleted in Explorer: gone from MIXR
+    (music / "Renamed.wav").unlink()
+    r = c.post("/api/library/scan").json()
+    assert r["removed"] == 1
+    assert [t["title"] for t in c.get("/api/tracks").json()] == ["My Song"]
+
+
+def test_old_library_files_move_to_music_folder(tmp_path, monkeypatch):
+    monkeypatch.setenv("MIXR_WATCH_MUSIC", "0")
+    wav = tmp_path / "x.wav"
+    small_song(wav)
+    monkeypatch.setenv("MIXR_MUSIC", str(tmp_path / "old_music_unused"))
+    c = make_client(tmp_path)
+    tid = c.post("/api/tracks", files=[("files", ("Old Song.wav", wav.read_bytes(), "audio/wav"))]).json()[0]["id"]
+    wait_ready(c, tid)
+    # simulate a 0.1/0.2 library: the file sits in data/library under its hash
+    S = c.app.state.S
+    row = S.db.track(tid)
+    legacy = S.lib / f"{row['sha1']}.wav"
+    Path(row["path"]).rename(legacy)
+    S.db.update_track(tid, path=str(legacy))
+    S.db.x("UPDATE tracks SET artist='Some Artist' WHERE id=?", (tid,))
+    music = tmp_path / "Music"
+    monkeypatch.setenv("MIXR_MUSIC", str(music))
+    c2 = make_client(tmp_path)
+    t = c2.get(f"/api/tracks/{tid}").json()
+    assert (music / "Some Artist - Old Song.wav").exists() and not legacy.exists()
+    assert t["status"] == "ready" and t["analysis"]["bpm"]  # analysis kept

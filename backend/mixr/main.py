@@ -5,8 +5,11 @@ import hashlib
 import json
 import logging
 import os
+import re
 import shutil
+import subprocess
 import sys
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -32,9 +35,12 @@ AUDIO_EXT = {".mp3", ".wav", ".flac", ".ogg", ".oga", ".m4a", ".aac", ".aif", ".
 class State:
     def __init__(self, data_dir: Path):
         self.data = data_dir
-        self.lib = data_dir / "library"
+        self.lib = data_dir / "library"  # old hash-named storage (migrated to the music folder)
+        # the user's music folder: real file names, open it in File Explorer, add or delete songs there
+        self.music = Path(os.environ.get("MIXR_MUSIC") or (data_dir / "music"))
         self.stems = data_dir / "stems"
         self.lib.mkdir(parents=True, exist_ok=True)
+        self.music.mkdir(parents=True, exist_ok=True)
         self.stems.mkdir(parents=True, exist_ok=True)
         self.db = DB(data_dir / "mixr.db")
         self.analysis_pool = ThreadPoolExecutor(max_workers=max(1, min(3, (os.cpu_count() or 2) // 3)), thread_name_prefix="analysis")
@@ -57,6 +63,50 @@ def read_tags(path: Path) -> dict:
     except Exception:
         log.warning("tag read failed for %s", path.name)
     return meta
+
+
+_BAD = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
+
+
+def safe_name(name: str, limit: int = 120) -> str:
+    """A Windows-safe file name (no reserved characters, no trailing dots/spaces)."""
+    n = _BAD.sub("", name).strip().rstrip(". ")
+    return (n[:limit].rstrip(". ") or "track")
+
+
+def unique_path(folder: Path, stem: str, ext: str) -> Path:
+    p = folder / f"{safe_name(stem)}{ext}"
+    k = 2
+    while p.exists():
+        p = folder / f"{safe_name(stem)} ({k}){ext}"
+        k += 1
+    return p
+
+
+def to_recycle_bin(path: Path) -> None:
+    """Delete a file the way Explorer does (Recycle Bin on Windows), so a song deleted in MIXR can be restored."""
+    if not path.exists():
+        return
+    if sys.platform == "win32":
+        import ctypes
+        from ctypes import wintypes
+
+        class SHFILEOPSTRUCTW(ctypes.Structure):
+            _fields_ = [("hwnd", wintypes.HWND), ("wFunc", wintypes.UINT), ("pFrom", wintypes.LPCWSTR), ("pTo", wintypes.LPCWSTR),
+                        ("fFlags", ctypes.c_ushort), ("fAnyOperationsAborted", wintypes.BOOL), ("hNameMappings", ctypes.c_void_p), ("lpszProgressTitle", wintypes.LPCWSTR)]
+        FO_DELETE, FOF_SILENT, FOF_NOCONFIRMATION, FOF_ALLOWUNDO, FOF_NOERRORUI = 3, 0x4, 0x10, 0x40, 0x400
+        op = SHFILEOPSTRUCTW(None, FO_DELETE, str(path.resolve()) + "\0", None, FOF_SILENT | FOF_NOCONFIRMATION | FOF_ALLOWUNDO | FOF_NOERRORUI, False, None, None)
+        if ctypes.windll.shell32.SHFileOperationW(ctypes.byref(op)) == 0 and not path.exists():
+            return
+    path.unlink(missing_ok=True)
+
+
+def sha1_of(path: Path) -> str:
+    h = hashlib.sha1()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
 
 
 def create_app(data_dir: Optional[Path] = None) -> FastAPI:
@@ -100,28 +150,157 @@ def create_app(data_dir: Optional[Path] = None) -> FastAPI:
     S.db.x("UPDATE tracks SET stems_status='none' WHERE stems_status='running'")
 
     def import_file(src: Path, filename: str, move: bool = False) -> dict:
-        h = hashlib.sha1()
-        with open(src, "rb") as f:
-            for chunk in iter(lambda: f.read(1 << 20), b""):
-                h.update(chunk)
-        sha = h.hexdigest()
+        sha = sha1_of(src)
         existing = S.db.track_by_sha(sha)
         if existing:  # identical audio: reuse the cached analysis
             if move:
                 src.unlink(missing_ok=True)
             return {**S.db.track_json(existing, with_analysis=False), "duplicate": True}
         ext = Path(filename).suffix.lower()
-        dest = S.lib / f"{sha}{ext}"
-        if move:
-            shutil.move(str(src), dest)
-        else:
-            shutil.copyfile(src, dest)
+        # songs live in the music folder under their own names, so they can be managed in File Explorer
+        dest = unique_path(S.music, Path(filename).stem, ext)
+        with S.sync_lock:
+            if move:
+                shutil.move(str(src), dest)
+            else:
+                shutil.copyfile(src, dest)
         meta = read_tags(dest)
         if meta.get("title") == dest.stem.replace("_", " ").title():
             meta["title"] = Path(filename).stem.replace("_", " ").strip()
         tid = S.db.add_track(sha, str(dest), filename, meta)
         queue_analysis(tid)
         return S.db.track_json(S.db.track(tid), with_analysis=False)
+
+    # ---- music folder sync: File Explorer is a first-class way to manage the library
+    S.sync_lock = threading.RLock()
+
+    def prune_missing() -> int:
+        n = 0
+        for row in S.db.q("SELECT id, path, sha1 FROM tracks"):
+            if row["path"] and not Path(row["path"]).exists():
+                S.db.x("DELETE FROM playlist_tracks WHERE track_id=?", (row["id"],))
+                S.db.x("DELETE FROM tracks WHERE id=?", (row["id"],))
+                S.db.x("DELETE FROM lyrics WHERE track_id=?", (row["id"],))
+                shutil.rmtree(S.stems / row["sha1"], ignore_errors=True)
+                n += 1
+        return n
+
+    def migrate_to_music_folder() -> int:
+        """Move songs from the old hash-named storage into the music folder as "Artist - Title.ext"."""
+        n = 0
+        lib = S.lib.resolve()
+        for row in S.db.q("SELECT id, path, title, artist, filename FROM tracks"):
+            p = Path(row["path"])
+            try:
+                if not p.exists() or p.resolve().parent != lib:
+                    continue
+            except OSError:
+                continue
+            title = (row["title"] or Path(row["filename"] or p.name).stem).strip()
+            stem = f"{row['artist']} - {title}" if row["artist"] and row["artist"].lower() not in title.lower() else title
+            dest = unique_path(S.music, stem, p.suffix.lower())
+            try:
+                shutil.move(str(p), dest)
+                S.db.update_track(row["id"], path=str(dest), filename=dest.name)
+                n += 1
+            except OSError:
+                log.exception("could not move %s to the music folder", p)
+        return n
+
+    def scan_music_folder() -> dict:
+        """Import new audio files found in the music folder; follow renamed/moved files; drop deleted ones."""
+        with S.sync_lock:
+            known = {os.path.normcase(str(Path(r["path"]))) for r in S.db.q("SELECT path FROM tracks") if r["path"]}
+            added = renamed = pending = 0
+            now = time.time()
+            for p in S.music.rglob("*"):
+                if not p.is_file() or p.suffix.lower() not in AUDIO_EXT or p.name.startswith("~"):
+                    continue
+                if os.path.normcase(str(p)) in known:
+                    continue
+                try:
+                    st_ = p.stat()
+                    if now - st_.st_mtime < 2 or st_.st_size == 0:  # still being copied in
+                        pending += 1
+                        continue
+                    sha = sha1_of(p)
+                except OSError:
+                    continue
+                ex = S.db.track_by_sha(sha)
+                if ex:
+                    if not Path(ex["path"]).exists():  # the same song, renamed or moved inside the folder
+                        S.db.update_track(ex["id"], path=str(p), filename=p.name)
+                        renamed += 1
+                    continue  # otherwise a duplicate copy: ignore
+                meta = read_tags(p)
+                if meta.get("title") == p.stem.replace("_", " ").title():
+                    meta["title"] = p.stem.replace("_", " ").strip()
+                tid = S.db.add_track(sha, str(p), p.name, meta)
+                queue_analysis(tid)
+                added += 1
+            removed = prune_missing()
+        return {"added": added, "removed": removed, "renamed": renamed, "pending": pending}
+
+    try:
+        migrate_to_music_folder()
+    except Exception:
+        log.exception("music folder migration failed")
+
+    def _snapshot() -> int:
+        h = 0
+        try:
+            for p in S.music.rglob("*"):
+                if p.suffix.lower() in AUDIO_EXT:
+                    st_ = p.stat()
+                    h = hash((h, str(p), st_.st_size, int(st_.st_mtime)))
+        except OSError:
+            pass
+        return h
+
+    def _watch():
+        last = None
+        while True:
+            try:
+                snap = _snapshot()
+                if snap != last:
+                    r = scan_music_folder()
+                    if r["added"] or r["removed"] or r["renamed"]:
+                        log.info("music folder sync: %s", r)
+                    # files still being copied are skipped this round; look again until the folder settles
+                    if not r["pending"]:
+                        last = snap
+                time.sleep(3)
+            except Exception:
+                log.exception("music folder watcher")
+                time.sleep(10)
+
+    if os.environ.get("MIXR_WATCH_MUSIC", "1") == "1":
+        threading.Thread(target=_watch, name="music-watch", daemon=True).start()
+
+    @app.get("/api/library/folder")
+    def library_folder():
+        return {"path": str(S.music)}
+
+    @app.post("/api/library/scan")
+    def library_scan():
+        return scan_music_folder()
+
+    @app.post("/api/library/open")
+    def library_open():
+        """Open the music folder in File Explorer (desktop only)."""
+        if sys.platform != "win32":
+            raise HTTPException(501, "only on Windows")
+        os.startfile(str(S.music))  # noqa: S606 - opens Explorer on the user's own folder
+        return {"ok": True, "path": str(S.music)}
+
+    @app.post("/api/tracks/{tid}/reveal")
+    def reveal(tid: int):
+        """Show one song's file selected in File Explorer."""
+        row = get_row(tid)
+        if sys.platform != "win32":
+            raise HTTPException(501, "only on Windows")
+        subprocess.Popen(["explorer", "/select,", str(Path(row["path"]))])
+        return {"ok": True}
 
     @app.get("/api/health")
     def health():
@@ -130,12 +309,7 @@ def create_app(data_dir: Optional[Path] = None) -> FastAPI:
     @app.get("/api/tracks")
     def tracks():
         # a song whose file was deleted outside MIXR (e.g. in File Explorer) leaves the library too
-        for row in S.db.q("SELECT id, path, sha1 FROM tracks"):
-            if row["path"] and not Path(row["path"]).exists():
-                S.db.x("DELETE FROM playlist_tracks WHERE track_id=?", (row["id"],))
-                S.db.x("DELETE FROM tracks WHERE id=?", (row["id"],))
-                S.db.x("DELETE FROM lyrics WHERE track_id=?", (row["id"],))
-                shutil.rmtree(S.stems / row["sha1"], ignore_errors=True)
+        prune_missing()
         return S.db.all_tracks()
 
     @app.post("/api/tracks")
@@ -190,7 +364,12 @@ def create_app(data_dir: Optional[Path] = None) -> FastAPI:
         S.db.x("DELETE FROM playlist_tracks WHERE track_id=?", (tid,))
         S.db.x("DELETE FROM tracks WHERE id=?", (tid,))
         S.db.x("DELETE FROM lyrics WHERE track_id=?", (tid,))
-        Path(row["path"]).unlink(missing_ok=True)
+        p = Path(row["path"])
+        # songs in the music folder go to the Recycle Bin; demo files and old copies are simply removed
+        if S.music.resolve() in p.resolve().parents:
+            to_recycle_bin(p)
+        else:
+            p.unlink(missing_ok=True)
         shutil.rmtree(S.stems / row["sha1"], ignore_errors=True)
         return {"ok": True}
 

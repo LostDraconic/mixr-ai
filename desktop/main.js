@@ -53,7 +53,9 @@ async function startBackend() {
   const log = fs.createWriteStream(path.join(app.getPath('userData'), 'backend.log'), { flags: 'a' });
   log.write(`\n=== ${new Date().toISOString()} starting backend on ${port}\n`);
   const { cmd, args, cwd } = backendCommand(port, dataDir);
-  backend = spawn(cmd, args, { cwd, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+  // songs live in Music\MIXR AI under their real names, so the library can be managed in File Explorer
+  const music = path.join(app.getPath('music'), 'MIXR AI');
+  backend = spawn(cmd, args, { cwd, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, MIXR_MUSIC: process.env.MIXR_MUSIC || music } });
   backend.stdout.pipe(log); backend.stderr.pipe(log);
   backend.on('exit', (code) => {
     log.write(`backend exited with ${code}\n`);

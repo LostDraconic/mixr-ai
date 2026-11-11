@@ -168,6 +168,11 @@ export const webApi = {
   docs: async <T>(kind: string) => (await all<Doc>('docs')).filter((d) => d.kind === kind).sort((a, b) => b.created - a.created) as { id: number; name: string; data: T; created: number }[],
   saveDoc: async (kind: string, name: string, data: unknown) => { const id = await nextId('docs'); await put('docs', { id, kind, name, data, created: Date.now() / 1000 }); return { id }; },
   delDoc: async (_kind: string, id: number) => { await del('docs', id); return { ok: true }; },
+  // the browser version keeps songs inside the browser: there is no folder to open
+  libraryFolder: async () => ({ path: '' }),
+  libraryOpen: async (): Promise<never> => { throw new Error('Opening the music folder needs the desktop app.'); },
+  libraryScan: async () => ({ added: 0, removed: 0, renamed: 0, pending: 0 }),
+  reveal: async (_id: number): Promise<never> => { throw new Error('Needs the desktop app.'); },
   // lyrics transcription runs a local Whisper model in the desktop app; the browser version has none
   lyricsStatus: async () => ({ available: false, model: 'desktop app only' }),
   lyrics: async (_id: number) => ({ status: 'unavailable' as const, progress: 0 }),
