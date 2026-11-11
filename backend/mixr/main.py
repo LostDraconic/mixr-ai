@@ -188,11 +188,12 @@ def create_app(data_dir: Optional[Path] = None) -> FastAPI:
     def migrate_to_music_folder() -> int:
         """Move songs from the old hash-named storage into the music folder as "Artist - Title.ext"."""
         n = 0
-        lib = S.lib.resolve()
+        # compare plain absolute paths: resolve() can follow redirections (junctions, app sandboxes) to another spelling
+        lib = os.path.normcase(os.path.abspath(S.lib))
         for row in S.db.q("SELECT id, path, title, artist, filename FROM tracks"):
             p = Path(row["path"])
             try:
-                if not p.exists() or p.resolve().parent != lib:
+                if not p.exists() or os.path.normcase(os.path.abspath(p.parent)) != lib:
                     continue
             except OSError:
                 continue
@@ -366,7 +367,8 @@ def create_app(data_dir: Optional[Path] = None) -> FastAPI:
         S.db.x("DELETE FROM lyrics WHERE track_id=?", (tid,))
         p = Path(row["path"])
         # songs in the music folder go to the Recycle Bin; demo files and old copies are simply removed
-        if S.music.resolve() in p.resolve().parents:
+        music = os.path.normcase(os.path.abspath(S.music))
+        if os.path.normcase(os.path.abspath(p)).startswith(music + os.sep):
             to_recycle_bin(p)
         else:
             p.unlink(missing_ok=True)
