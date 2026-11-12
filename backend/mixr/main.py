@@ -22,6 +22,7 @@ from fastapi.staticfiles import StaticFiles
 
 from . import analysis as an
 from . import lyrics as ly
+from .folders import FolderLibrary
 from . import song_requests
 from . import stems as st
 from .db import DB
@@ -149,26 +150,34 @@ def create_app(data_dir: Optional[Path] = None) -> FastAPI:
         queue_analysis(r["id"])
     S.db.x("UPDATE tracks SET stems_status='none' WHERE stems_status='running'")
 
-    def import_file(src: Path, filename: str, move: bool = False) -> dict:
+    def import_file(src: Path, filename: str, move: bool = False, folder: Optional[str] = None) -> dict:
         sha = sha1_of(src)
         existing = S.db.track_by_sha(sha)
         if existing:  # identical audio: reuse the cached analysis
             if move:
                 src.unlink(missing_ok=True)
+            if folder:  # added while viewing a playlist: put the existing song in it
+                S.lib_sync.link_into(existing["id"], folder)
+                S.lib_sync.scan()
             return {**S.db.track_json(existing, with_analysis=False), "duplicate": True}
         ext = Path(filename).suffix.lower()
         # songs live in the music folder under their own names, so they can be managed in File Explorer
-        dest = unique_path(S.music, Path(filename).stem, ext)
+        dest = unique_path(S.music / folder if folder else S.music, Path(filename).stem, ext)
         with S.sync_lock:
+            dest.parent.mkdir(parents=True, exist_ok=True)
             if move:
                 shutil.move(str(src), dest)
             else:
                 shutil.copyfile(src, dest)
+            st_ = dest.stat()
+            S.db.x("INSERT OR REPLACE INTO files (path, sha1, size, mtime) VALUES (?,?,?,?)", (str(dest), sha, st_.st_size, st_.st_mtime))
         meta = read_tags(dest)
         if meta.get("title") == dest.stem.replace("_", " ").title():
             meta["title"] = Path(filename).stem.replace("_", " ").strip()
         tid = S.db.add_track(sha, str(dest), filename, meta)
         queue_analysis(tid)
+        if folder:
+            S.lib_sync.scan()
         return S.db.track_json(S.db.track(tid), with_analysis=False)
 
     # ---- music folder sync: File Explorer is a first-class way to manage the library
@@ -178,6 +187,11 @@ def create_app(data_dir: Optional[Path] = None) -> FastAPI:
         n = 0
         for row in S.db.q("SELECT id, path, sha1 FROM tracks"):
             if row["path"] and not Path(row["path"]).exists():
+                other = S.lib_sync.locations(row["sha1"]) if S.lib_sync.managed(row["path"]) else []
+                if other:  # the song still lives in another folder: follow it
+                    best = S.lib_sync._preferred(other)
+                    S.db.update_track(row["id"], path=str(best), filename=best.name)
+                    continue
                 S.db.x("DELETE FROM playlist_tracks WHERE track_id=?", (row["id"],))
                 S.db.x("DELETE FROM tracks WHERE id=?", (row["id"],))
                 S.db.x("DELETE FROM lyrics WHERE track_id=?", (row["id"],))
@@ -208,55 +222,33 @@ def create_app(data_dir: Optional[Path] = None) -> FastAPI:
                 log.exception("could not move %s to the music folder", p)
         return n
 
+    def new_track(p: Path, sha: str) -> int:
+        meta = read_tags(p)
+        if meta.get("title") == p.stem.replace("_", " ").title():
+            meta["title"] = p.stem.replace("_", " ").strip()
+        tid = S.db.add_track(sha, str(p), p.name, meta)
+        queue_analysis(tid)
+        return tid
+
+    # folders inside the music folder are playlists; see folders.py
+    S.lib_sync = FolderLibrary(S.db, S.music, AUDIO_EXT, sha1_of, unique_path, safe_name, to_recycle_bin, new_track)
+    S.lib_sync.lock = S.sync_lock
+
     def scan_music_folder() -> dict:
-        """Import new audio files found in the music folder; follow renamed/moved files; drop deleted ones."""
-        with S.sync_lock:
-            known = {os.path.normcase(str(Path(r["path"]))) for r in S.db.q("SELECT path FROM tracks") if r["path"]}
-            added = renamed = pending = 0
-            now = time.time()
-            for p in S.music.rglob("*"):
-                if not p.is_file() or p.suffix.lower() not in AUDIO_EXT or p.name.startswith("~"):
-                    continue
-                if os.path.normcase(str(p)) in known:
-                    continue
-                try:
-                    st_ = p.stat()
-                    if now - st_.st_mtime < 2 or st_.st_size == 0:  # still being copied in
-                        pending += 1
-                        continue
-                    sha = sha1_of(p)
-                except OSError:
-                    continue
-                ex = S.db.track_by_sha(sha)
-                if ex:
-                    if not Path(ex["path"]).exists():  # the same song, renamed or moved inside the folder
-                        S.db.update_track(ex["id"], path=str(p), filename=p.name)
-                        renamed += 1
-                    continue  # otherwise a duplicate copy: ignore
-                meta = read_tags(p)
-                if meta.get("title") == p.stem.replace("_", " ").title():
-                    meta["title"] = p.stem.replace("_", " ").strip()
-                tid = S.db.add_track(sha, str(p), p.name, meta)
-                queue_analysis(tid)
-                added += 1
-            removed = prune_missing()
-        return {"added": added, "removed": removed, "renamed": renamed, "pending": pending}
+        """Follow File Explorer: new songs, removed songs, moved/renamed files, folders = playlists."""
+        return S.lib_sync.scan()
 
     try:
         migrate_to_music_folder()
     except Exception:
         log.exception("music folder migration failed")
+    try:
+        S.lib_sync.adopt_legacy_playlists()  # playlists from before folders became folders
+    except Exception:
+        log.exception("playlist folder migration failed")
 
     def _snapshot() -> int:
-        h = 0
-        try:
-            for p in S.music.rglob("*"):
-                if p.suffix.lower() in AUDIO_EXT:
-                    st_ = p.stat()
-                    h = hash((h, str(p), st_.st_size, int(st_.st_mtime)))
-        except OSError:
-            pass
-        return h
+        return S.lib_sync.snapshot()
 
     def _watch():
         last = None
@@ -314,7 +306,8 @@ def create_app(data_dir: Optional[Path] = None) -> FastAPI:
         return S.db.all_tracks()
 
     @app.post("/api/tracks")
-    async def upload(files: list[UploadFile]):
+    async def upload(files: list[UploadFile], playlist_id: Optional[int] = None):
+        folder = S.lib_sync._folder_of(playlist_id) if playlist_id else None
         out = []
         tmp = S.data / "incoming"
         tmp.mkdir(exist_ok=True)
@@ -327,7 +320,7 @@ def create_app(data_dir: Optional[Path] = None) -> FastAPI:
             with open(t, "wb") as f:
                 while chunk := await uf.read(1 << 20):
                     f.write(chunk)
-            out.append(import_file(t, name, move=True))
+            out.append(import_file(t, name, move=True, folder=folder))
         return out
 
     @app.post("/api/demo")
@@ -366,10 +359,11 @@ def create_app(data_dir: Optional[Path] = None) -> FastAPI:
         S.db.x("DELETE FROM tracks WHERE id=?", (tid,))
         S.db.x("DELETE FROM lyrics WHERE track_id=?", (tid,))
         p = Path(row["path"])
-        # songs in the music folder go to the Recycle Bin; demo files and old copies are simply removed
-        music = os.path.normcase(os.path.abspath(S.music))
-        if os.path.normcase(os.path.abspath(p)).startswith(music + os.sep):
-            to_recycle_bin(p)
+        # songs in the music folder go to the Recycle Bin (every folder it is in); demo files are simply removed
+        if S.lib_sync.managed(p):
+            with S.sync_lock:
+                S.lib_sync.delete_track_files(row["sha1"])
+                to_recycle_bin(p)
         else:
             p.unlink(missing_ok=True)
         shutil.rmtree(S.stems / row["sha1"], ignore_errors=True)
@@ -538,23 +532,29 @@ def create_app(data_dir: Optional[Path] = None) -> FastAPI:
 
     @app.post("/api/playlists")
     def new_playlist(body: dict = Body(...)):
-        pid = S.db.x("INSERT INTO playlists (name, created) VALUES (?,?)", (body.get("name") or "New playlist", time.time()))
-        if body.get("track_ids"):
-            S.db.set_playlist_tracks(pid, [int(t) for t in body["track_ids"]])
+        """A new playlist is a new folder in the music folder; its songs are hard-linked in."""
+        pid = S.lib_sync.create_playlist(body.get("name") or "New playlist", [int(t) for t in body.get("track_ids") or []])
         return {"id": pid}
 
     @app.put("/api/playlists/{pid}")
     def put_playlist(pid: int, body: dict = Body(...)):
-        if "name" in body:
-            S.db.x("UPDATE playlists SET name=? WHERE id=?", (body["name"], pid))
+        if "name" in body and body["name"]:
+            S.lib_sync.rename(pid, body["name"])
         if "track_ids" in body:
-            S.db.set_playlist_tracks(pid, [int(t) for t in body["track_ids"]])
+            S.lib_sync.set_tracks(pid, [int(t) for t in body["track_ids"]])
+        # add / remove apply to the CURRENT order on the server, so they never undo a reorder made a moment ago
+        if body.get("add") or body.get("remove"):
+            with S.sync_lock:
+                cur = [r["track_id"] for r in S.db.q("SELECT track_id FROM playlist_tracks WHERE playlist_id=? ORDER BY pos", (pid,))]
+                rm = {int(t) for t in body.get("remove") or []}
+                new = [t for t in cur if t not in rm] + [int(t) for t in body.get("add") or [] if int(t) not in cur]
+                S.lib_sync.set_tracks(pid, new)
         return {"ok": True}
 
     @app.delete("/api/playlists/{pid}")
     def del_playlist(pid: int):
-        S.db.x("DELETE FROM playlist_tracks WHERE playlist_id=?", (pid,))
-        S.db.x("DELETE FROM playlists WHERE id=?", (pid,))
+        """Deletes the playlist's folder. Songs only in it move to the top of the music folder."""
+        S.lib_sync.delete_playlist(pid)
         return {"ok": True}
 
     # ---- saved sets / transition presets / style presets

@@ -32,6 +32,8 @@ CREATE TABLE IF NOT EXISTS tracks (
 CREATE TABLE IF NOT EXISTS playlists (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, created REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS playlist_tracks (playlist_id INTEGER NOT NULL, track_id INTEGER NOT NULL, pos INTEGER NOT NULL,
   PRIMARY KEY (playlist_id, pos), FOREIGN KEY (playlist_id) REFERENCES playlists(id) ON DELETE CASCADE);
+CREATE TABLE IF NOT EXISTS files (path TEXT PRIMARY KEY, sha1 TEXT NOT NULL, size INTEGER, mtime REAL);
+CREATE INDEX IF NOT EXISTS files_sha1 ON files (sha1);
 CREATE TABLE IF NOT EXISTS lyrics (track_id INTEGER PRIMARY KEY, status TEXT NOT NULL, progress REAL NOT NULL DEFAULT 0, error TEXT, data TEXT, updated REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS docs (id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, name TEXT NOT NULL, data TEXT NOT NULL, created REAL NOT NULL);
 """
@@ -49,6 +51,9 @@ class DB:
         self.conn.execute("PRAGMA journal_mode=WAL")
         self.conn.execute("PRAGMA foreign_keys=ON")
         self.conn.executescript(SCHEMA)
+        cols = {r[1] for r in self.conn.execute("PRAGMA table_info(playlists)")}
+        if "folder" not in cols:  # playlists are folders in the music folder (relative path)
+            self.conn.execute("ALTER TABLE playlists ADD COLUMN folder TEXT")
         self.conn.commit()
 
     def q(self, sql: str, args: tuple = ()) -> list[sqlite3.Row]:
@@ -95,9 +100,9 @@ class DB:
     # ---- playlists
     def playlists(self) -> list[dict]:
         out = []
-        for p in self.q("SELECT * FROM playlists ORDER BY created"):
+        for p in self.q("SELECT * FROM playlists ORDER BY name COLLATE NOCASE"):
             ids = [r["track_id"] for r in self.q("SELECT track_id FROM playlist_tracks WHERE playlist_id=? ORDER BY pos", (p["id"],))]
-            out.append({"id": p["id"], "name": p["name"], "track_ids": ids})
+            out.append({"id": p["id"], "name": p["name"], "track_ids": ids, "folder": p["folder"]})
         return out
 
     def set_playlist_tracks(self, pid: int, ids: list[int]) -> None:

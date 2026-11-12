@@ -97,6 +97,13 @@ function FixModal({ track, onClose }: { track: Track; onClose: () => void }) {
   );
 }
 
+/** Song ids carried by a drag: every selected song when the dragged one is selected, else just that one. */
+function dragIds(e: React.DragEvent): number[] {
+  try { const many = JSON.parse(e.dataTransfer.getData('text/mixr-tracks') || '[]'); if (Array.isArray(many) && many.length) return many.map(Number); } catch { /* single */ }
+  const one = Number(e.dataTransfer.getData('text/mixr-track'));
+  return one ? [one] : [];
+}
+
 export function Library() {
   const tracks = useStore((s) => s.tracks);
   const playlists = useStore((s) => s.playlists);
@@ -118,6 +125,11 @@ export function Library() {
   const [dragOver, setDragOver] = useState(false);
   const [busy, setBusy] = useState('');
   const [folder, setFolder] = useState('');
+  const [picked, setPicked] = useState<number[]>([]);          // multi-selection (Ctrl / Shift click)
+  const [menuFor, setMenuFor] = useState<number[] | null>(null); // "add to playlist" menu for these songs
+  const [dropOn, setDropOn] = useState<string>('');               // highlighted drop target
+  const [dragRow, setDragRow] = useState<number | null>(null);   // reordering inside a playlist
+  useEffect(() => { setPicked([]); }, [view]);                   // a selection belongs to the list it was made in
   const fileRef = useRef<HTMLInputElement>(null);
   const ref = tracks.find((t) => t.id === decks[compatDeck].trackId);
   const genres = useMemo(() => [...new Set(tracks.map((t) => t.genre).filter(Boolean))].sort() as string[], [tracks]);
@@ -198,12 +210,36 @@ export function Library() {
     if (!audio.length) return;
     setBusy(`Adding ${audio.length} song${audio.length > 1 ? 's' : ''}…`);
     try {
-      const res = await api.upload(audio);
+      const res = await api.upload(audio, view.kind === 'playlist' ? view.id : null);
       const dup = res.filter((r) => r.duplicate).length;
-      useStore.getState().notify(`Added ${res.length - dup} song(s)${dup ? `, ${dup} already in your library` : ''}`);
+      const into = view.kind === 'playlist' ? ` to “${playlists.find((p) => p.id === view.id)?.name}”` : '';
+      useStore.getState().notify(`Added ${res.length - dup} song(s)${into}${dup ? `, ${dup} already in your library${into ? ' (added to the playlist)' : ''}` : ''}`);
       await refreshLibrary();
     } catch (e) { useStore.getState().notify(`Adding songs failed: ${e}`, 'error'); }
     setBusy('');
+  };
+  const addTo = async (pid: number, ids: number[]) => {
+    const p = playlists.find((x) => x.id === pid); if (!p || !ids.length) return;
+    const add = ids.filter((id) => !p.track_ids.includes(id));
+    if (!add.length) { useStore.getState().notify(`Already in “${p.name}”`); return; }
+    setBusy(`Adding to ${p.name}…`);
+    try { await api.putPlaylist(pid, { add }); await refreshLibrary(); useStore.getState().notify(`Added ${add.length} song${add.length > 1 ? 's' : ''} to “${p.name}”`); }
+    catch (e) { useStore.getState().notify(String(e), 'error'); }
+    setBusy('');
+  };
+  const newPl = async (ids: number[]) => {
+    const n = prompt(ids.length ? `New playlist with ${ids.length} song${ids.length > 1 ? 's' : ''} — name:` : 'Playlist name'); if (!n) return;
+    try { const r = await api.newPlaylist(n, ids); await refreshLibrary(); setView({ kind: 'playlist', id: r.id }); }
+    catch (e) { useStore.getState().notify(String(e), 'error'); }
+  };
+  const renamePl = async (pid: number, old: string) => {
+    const n = prompt('Rename playlist', old); if (!n || n === old) return;
+    try { await api.putPlaylist(pid, { name: n }); await refreshLibrary(); } catch (e) { useStore.getState().notify(String(e), 'error'); }
+  };
+  const removeFromPl = async (ids: number[]) => {
+    if (view.kind !== 'playlist') return;
+    const p = playlists.find((x) => x.id === view.id); if (!p) return;
+    await api.putPlaylist(p.id, { remove: ids }); await refreshLibrary(); setPicked([]);
   };
   const openFolder = async () => { try { await api.libraryOpen(); } catch (e) { useStore.getState().notify(String(e), 'error'); } };
   const rescan = async () => {
@@ -236,11 +272,34 @@ export function Library() {
     const inQueue = queue.includes(t.id);
     const art = artistOf.get(t.id);
     return (
-      <tr key={t.id} id={`trk-${t.id}`} draggable onDragStart={(e) => { e.dataTransfer.setData('text/mixr-track', String(t.id)); e.dataTransfer.effectAllowed = 'copy'; }}
-        onClick={() => useStore.getState().set({ lib: { order: useStore.getState().lib.order, selected: t.id } })}
+      <tr key={t.id} id={`trk-${t.id}`} draggable
+        onDragStart={(e) => {
+          const ids = picked.includes(t.id) ? picked : [t.id];
+          e.dataTransfer.setData('text/mixr-track', String(t.id)); e.dataTransfer.setData('text/mixr-tracks', JSON.stringify(ids)); e.dataTransfer.effectAllowed = 'copyMove';
+          if (view.kind === 'playlist') setDragRow(t.id);
+        }}
+        onDragEnd={() => { setDragRow(null); setDropOn(''); }}
+        onDragOver={(e) => { if (view.kind === 'playlist' && dragRow != null && dragRow !== t.id) { e.preventDefault(); setDropOn(`row-${t.id}`); } }}
+        onDrop={(e) => {
+          if (view.kind !== 'playlist' || dragRow == null) return;
+          e.preventDefault(); e.stopPropagation();
+          const p = playlists.find((x) => x.id === view.id); if (!p) return;
+          const moving = picked.includes(dragRow) ? picked : [dragRow];
+          const rest = p.track_ids.filter((x) => !moving.includes(x));
+          const at = rest.indexOf(t.id);
+          rest.splice(at < 0 ? rest.length : at, 0, ...moving.filter((x) => p.track_ids.includes(x)));
+          setDragRow(null); setDropOn('');
+          void api.putPlaylist(p.id, { track_ids: rest }).then(refreshLibrary);
+        }}
+        onClick={(e) => {
+          if (e.ctrlKey || e.metaKey) setPicked((x) => (x.includes(t.id) ? x.filter((y) => y !== t.id) : [...x, t.id]));
+          else if (e.shiftKey && selected != null) { const order = grouped.flatMap((g) => g.items.map((x) => x.id)); const a = order.indexOf(selected); const b = order.indexOf(t.id); setPicked(order.slice(Math.min(a, b), Math.max(a, b) + 1)); }
+          else setPicked([]);
+          useStore.getState().set({ lib: { order: useStore.getState().lib.order, selected: t.id } });
+        }}
         onDoubleClick={() => void rt.start().then(() => rt.decks[decks[0].trackId ? 1 : 0].load(t))}
         title={t.filename}
-        className={`cursor-grab border-b border-ink-800 hover:bg-ink-800/70 ${selected === t.id ? 'bg-deckB/15 outline outline-1 outline-deckB/50' : ''}`}>
+        className={`cursor-grab border-b border-ink-800 hover:bg-ink-800/70 ${picked.includes(t.id) ? 'bg-deckB/25' : selected === t.id ? 'bg-deckB/15 outline outline-1 outline-deckB/50' : ''} ${dropOn === `row-${t.id}` ? 'border-t-2 border-t-deckB' : ''}`}>
         <td className="max-w-0 px-2 py-1">
           <div className="truncate font-semibold text-ink-100">{t.title}</div>
           <div className="truncate text-[10px] text-ink-400">
@@ -266,7 +325,8 @@ export function Library() {
             <button className="btn btn-a !px-1.5 !py-0" onClick={() => void rt.start().then(() => rt.decks[0].load(t))}>A</button>
             <button className="btn btn-b !px-1.5 !py-0" onClick={() => void rt.start().then(() => rt.decks[1].load(t))}>B</button>
             <button className={`btn !px-1.5 !py-0 ${inQueue ? 'btn-on-b' : ''}`} title="Add to / remove from AI DJ queue" onClick={() => useStore.getState().setAi({ queue: inQueue ? queue.filter((x) => x !== t.id) : [...queue, t.id] })}>AI</button>
-            {view.kind === 'playlist' && <button className="btn !px-1.5 !py-0" title="Remove from playlist" onClick={() => { const p = playlists.find((x) => x.id === view.id)!; void api.putPlaylist(p.id, { track_ids: p.track_ids.filter((x) => x !== t.id) }).then(refreshLibrary); }}>−</button>}
+            {view.kind === 'playlist' && <button className="btn !px-1.5 !py-0" title="Remove from this playlist (the song stays in your library)" onClick={() => void removeFromPl(picked.includes(t.id) ? picked : [t.id])}>−</button>}
+            <button className="btn !px-1.5 !py-0" title="Add to a playlist" onClick={(e) => { e.stopPropagation(); setMenuFor(picked.includes(t.id) ? picked : [t.id]); }}>＋</button>
             <button className="btn !px-1.5 !py-0" title="Edit title / artist, fix BPM / key / beat grid" onClick={() => setFix(t)}>✎</button>
             <button className="btn !px-1.5 !py-0" title="Lyrics (for wordplay): transcribe, view and correct" onClick={() => setLyr(t)}>♪</button>
             {!WEB && <button className="btn !px-1.5 !py-0" title="Show this song's file in File Explorer" onClick={() => void api.reveal(t.id).catch((e) => useStore.getState().notify(String(e), 'error'))}>📂</button>}
@@ -301,17 +361,22 @@ export function Library() {
         {navBtn({ kind: 'recent' }, 'Recently added', recentCount)}
         {tracks.some(attention) && navBtn({ kind: 'attention' }, 'Needs attention', tracks.filter(attention).length)}
         <div className="label mt-1 flex items-center px-1"><span className="flex-1">Playlists</span>
-          <button className="px-1 text-ink-300 hover:text-white" title="New playlist" onClick={async () => { const n = prompt('Playlist name'); if (n) { await api.newPlaylist(n); await refreshLibrary(); } }}>＋</button></div>
-        <div className="max-h-28 shrink-0 overflow-y-auto">
+          <button className="px-1 text-ink-300 hover:text-white" title="New playlist" onClick={() => void newPl(picked)}>＋</button></div>
+        <div className="max-h-44 shrink-0 overflow-y-auto">
           {playlists.map((p) => (
-            <div key={p.id} className={`group flex items-center rounded ${same({ kind: 'playlist', id: p.id }) ? 'bg-ink-700 text-white' : 'text-ink-300 hover:bg-ink-800'}`}
-              onDragOver={(e) => e.preventDefault()}
-              onDrop={(e) => { const id = Number(e.dataTransfer.getData('text/mixr-track')); if (id && !p.track_ids.includes(id)) void api.putPlaylist(p.id, { track_ids: [...p.track_ids, id] }).then(refreshLibrary); }}>
-              <button className="flex-1 truncate px-2 py-1 text-left text-xs" onClick={() => setView({ kind: 'playlist', id: p.id })}>{p.name} <span className="text-ink-400">({p.track_ids.length})</span></button>
-              <button className="hidden px-1 text-ink-400 hover:text-hot group-hover:block" onClick={() => { if (confirm(`Delete playlist "${p.name}"? Songs stay in the library.`)) void api.delPlaylist(p.id).then(refreshLibrary); }}>×</button>
+            <div key={p.id} className={`group flex items-center rounded ${dropOn === `pl-${p.id}` ? 'bg-deckB/30 text-white ring-1 ring-deckB' : same({ kind: 'playlist', id: p.id }) ? 'bg-ink-700 text-white' : 'text-ink-300 hover:bg-ink-800'}`}
+              onDragOver={(e) => { e.preventDefault(); setDropOn(`pl-${p.id}`); }}
+              onDragLeave={() => setDropOn('')}
+              onDrop={(e) => { e.preventDefault(); setDropOn(''); setDragRow(null); void addTo(p.id, dragIds(e)); }}>
+              <button className="flex-1 truncate px-2 py-1 text-left text-xs" title={p.folder ? `Folder: ${folder}\\${p.folder.replace(/\//g, '\\')}` : ''} onClick={() => setView({ kind: 'playlist', id: p.id })} onDoubleClick={() => void renamePl(p.id, p.name)}>
+                {p.folder ? '📁 ' : ''}{p.name} <span className="text-ink-400">({p.track_ids.length})</span></button>
+              <button className="hidden px-1 text-ink-400 hover:text-white group-hover:block" title="Rename" onClick={() => void renamePl(p.id, p.name)}>✎</button>
+              <button className="hidden px-1 text-ink-400 hover:text-hot group-hover:block" title="Delete playlist" onClick={() => { if (confirm(p.folder ? `Delete the playlist "${p.name}"?\n\nIts folder is removed. Songs that are only in this playlist move to the top of your music folder, so nothing leaves your library.` : `Delete playlist "${p.name}"? Songs stay in the library.`)) void api.delPlaylist(p.id).then(refreshLibrary).then(() => { if (same({ kind: 'playlist', id: p.id })) setView({ kind: 'all' }); }); }}>×</button>
             </div>
           ))}
-          {!playlists.length && <div className="px-2 text-[10px] text-ink-500">Drag songs onto a playlist to add them.</div>}
+          <div className={`mt-0.5 rounded border border-dashed px-2 py-1 text-center text-[10px] ${dropOn === 'new' ? 'border-deckB bg-deckB/20 text-white' : 'border-ink-600 text-ink-500'}`}
+            onDragOver={(e) => { e.preventDefault(); setDropOn('new'); }} onDragLeave={() => setDropOn('')}
+            onDrop={(e) => { e.preventDefault(); setDropOn(''); void newPl(dragIds(e)); }}>drop songs here for a new playlist</div>
           <button className="btn mt-1 w-full !py-0" disabled={!queue.length} onClick={async () => { const n = prompt('Save AI queue as playlist', 'AI set'); if (n) { await api.newPlaylist(n, queue); await refreshLibrary(); } }}>Save AI queue as playlist</button>
         </div>
         <div className="label mt-1 px-1">Artists ({artists.length})</div>
@@ -319,6 +384,7 @@ export function Library() {
         <div className="min-h-0 flex-1 overflow-y-auto">
           {shownArtists.map(([a, n]) => navBtn({ kind: 'artist', name: a }, a, n))}
         </div>
+        {!WEB && <div className="px-1 text-[9px] leading-tight text-ink-500">Playlists are folders in your music folder: make, fill or delete them here or in File Explorer.</div>}
         <button className="btn mt-1" onClick={async () => { setBusy('Synthesizing 8 demo tracks…'); try { await api.demo(); await refreshLibrary(); } catch (e) { useStore.getState().notify(String(e), 'error'); } setBusy(''); }}>Add demo tracks</button>
       </div>
 
@@ -347,6 +413,18 @@ export function Library() {
             <button className={`btn !py-0 ${compatDeck === 1 ? 'btn-on-b' : ''}`} onClick={() => setCompatDeck(1)}>B</button>
           </div>
         </div>
+        {picked.length > 1 && (
+          <div className="mb-1 flex items-center gap-1.5 rounded-md border border-deckB/50 bg-deckB/10 px-2 py-1 text-[11px]">
+            <b className="text-white">{picked.length} selected</b>
+            <button className="btn !py-0" onClick={() => setMenuFor(picked)}>＋ Add to playlist</button>
+            <button className="btn !py-0" onClick={() => void newPl(picked)}>New playlist from these</button>
+            {view.kind === 'playlist' && <button className="btn !py-0" onClick={() => void removeFromPl(picked)}>− Remove from this playlist</button>}
+            <button className="btn !py-0" onClick={() => useStore.getState().setAi({ queue: [...queue, ...picked.filter((x) => !queue.includes(x))] })}>Queue for AI DJ</button>
+            <span className="flex-1" /><span className="text-ink-400">Drag them onto a playlist, or</span>
+            <button className="btn !py-0" onClick={() => setPicked([])}>Clear</button>
+          </div>
+        )}
+        {view.kind === 'playlist' && picked.length <= 1 && <div className="mb-1 text-[10px] text-ink-500">Drag songs up or down to reorder · Ctrl/Shift-click to select several{playlists.find((p) => p.id === view.id)?.folder ? ' · songs you add here go into this folder' : ''}</div>}
         <div className="min-h-0 flex-1 overflow-y-auto rounded-lg border border-ink-700">
           {!rows.length && (
             <div className="flex h-full flex-col items-center justify-center gap-2 text-center text-sm text-ink-300">
@@ -373,6 +451,22 @@ export function Library() {
           )}
         </div>
       </div>
+      {menuFor && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50" onClick={() => setMenuFor(null)}>
+          <div className="panel fade-in w-72 p-3" onClick={(e) => e.stopPropagation()}>
+            <div className="mb-2 text-sm font-bold">Add {menuFor.length > 1 ? `${menuFor.length} songs` : `“${tracks.find((t) => t.id === menuFor[0])?.title}”`} to…</div>
+            <div className="flex max-h-72 flex-col gap-0.5 overflow-y-auto">
+              {playlists.map((p) => {
+                const all = menuFor.every((id) => p.track_ids.includes(id));
+                return <button key={p.id} disabled={all} className="flex items-center rounded px-2 py-1 text-left text-xs hover:bg-ink-700 disabled:opacity-40" onClick={() => { void addTo(p.id, menuFor); setMenuFor(null); }}>
+                  <span className="flex-1 truncate">{p.folder ? '📁 ' : ''}{p.name}</span><span className="text-[10px] text-ink-400">{all ? 'already in' : p.track_ids.length}</span></button>;
+              })}
+              {!playlists.length && <div className="px-2 text-[11px] text-ink-400">No playlists yet.</div>}
+            </div>
+            <div className="mt-2 flex justify-between gap-2"><button className="btn btn-on-b" onClick={() => { const ids = menuFor; setMenuFor(null); void newPl(ids); }}>＋ New playlist</button><button className="btn" onClick={() => setMenuFor(null)}>Cancel</button></div>
+          </div>
+        </div>
+      )}
       {fix && <FixModal track={fix} onClose={() => setFix(null)} />}
       {lyr && <LyricsEditor track={lyr} onClose={() => setLyr(null)} />}
     </div>

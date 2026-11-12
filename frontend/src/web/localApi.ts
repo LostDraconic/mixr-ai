@@ -111,7 +111,7 @@ export const webApi = {
   health: async () => ({ ok: true, demucs: false, ffmpeg: false, web: true }),
   tracks: async () => [...(await tracksMap()).values()].sort((a, b) => a.id - b.id).map(pub),
   track: async (id: number) => { const t = (await tracksMap()).get(id); if (!t) throw new Error('404'); return pub(t); },
-  upload: async (files: File[]) => {
+  upload: async (files: File[], _playlistId?: number | null) => {
     const out: (Track & { duplicate?: boolean })[] = [];
     const map = await tracksMap();
     for (const f of files) {
@@ -157,7 +157,14 @@ export const webApi = {
   stems: async (_id: number, _prefer = 'auto'): Promise<{ status: string }> => { throw new Error('Stem separation needs the desktop app (download it from the website).'); },
   playlists: async () => (await all<Playlist>('playlists')).sort((a, b) => a.id - b.id),
   newPlaylist: async (name: string, track_ids: number[] = []) => { const id = await nextId('playlists'); await put('playlists', { id, name, track_ids }); return { id }; },
-  putPlaylist: async (id: number, body: { name?: string; track_ids?: number[] }) => { const p = await get<Playlist>('playlists', id); if (p) await put('playlists', { ...p, ...body }); return { ok: true }; },
+  putPlaylist: async (id: number, body: { name?: string; track_ids?: number[]; add?: number[]; remove?: number[] }) => {
+    const p = await get<Playlist>('playlists', id); if (!p) return { ok: true };
+    const { add, remove, ...rest } = body;
+    let ids = rest.track_ids ?? p.track_ids;
+    if (remove?.length) ids = ids.filter((t) => !remove.includes(t));
+    if (add?.length) ids = [...ids, ...add.filter((t) => !ids.includes(t))];
+    await put('playlists', { ...p, ...rest, track_ids: ids }); return { ok: true };
+  },
   delPlaylist: async (id: number) => { await del('playlists', id); return { ok: true }; },
   requests: async () => noRequests,
   requestSettings: async (_b: { accepting?: boolean; event?: string }) => { const { requests: _r, ...rest } = noRequests; return rest; },

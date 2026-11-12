@@ -47,7 +47,7 @@ const saved = <T,>(k: string, d: T): T => { try { const v = localStorage.getItem
 
 interface Store {
   audioReady: boolean; backend: Health | null; backendError: string | null;
-  tracks: Track[]; playlists: { id: number; name: string; track_ids: number[] }[];
+  tracks: Track[]; playlists: { id: number; name: string; track_ids: number[]; folder?: string | null }[];
   decks: [DeckUI, DeckUI];
   tab: BottomTab; fullscreen: boolean;
   ai: {

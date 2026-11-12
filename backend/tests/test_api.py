@@ -177,3 +177,118 @@ def test_old_library_files_move_to_music_folder(tmp_path, monkeypatch):
     t = c2.get(f"/api/tracks/{tid}").json()
     assert (music / "Some Artist - Old Song.wav").exists() and not legacy.exists()
     assert t["status"] == "ready" and t["analysis"]["bpm"]  # analysis kept
+
+
+def _music_client(tmp_path, monkeypatch):
+    monkeypatch.setenv("MIXR_WATCH_MUSIC", "0")
+    music = tmp_path / "Music"
+    monkeypatch.setenv("MIXR_MUSIC", str(music))
+    return make_client(tmp_path), music
+
+
+def _old(p):
+    import os
+    t = time.time() - 10
+    os.utime(p, (t, t))
+
+
+def test_folders_are_playlists_explorer_side(tmp_path, monkeypatch):
+    """Explorer: folders become playlists, a copy in a 2nd folder is the same song, deleting a copy only
+    leaves that playlist, deleting the folder removes the playlist."""
+    import shutil as sh
+    c, music = _music_client(tmp_path, monkeypatch)
+    (music / "HOUSE").mkdir(parents=True, exist_ok=True)
+    a = music / "HOUSE" / "Lady - Modjo.wav"; small_song(a, bpm=126.0, seed=3); _old(a)
+    b = music / "Loose.wav"; small_song(b, bpm=100.0, seed=4); _old(b)
+    (music / "Empty Folder").mkdir()
+    c.post("/api/library/scan")
+    tracks = c.get("/api/tracks").json()
+    assert len(tracks) == 2
+    pls = {p["name"]: p for p in c.get("/api/playlists").json()}
+    assert set(pls) == {"HOUSE", "Empty Folder"}
+    lady = next(t for t in tracks if t["title"] == "Lady - Modjo")["id"]
+    assert pls["HOUSE"]["track_ids"] == [lady]
+    # copy the song into a second folder in Explorer: one song, two playlists
+    (music / "Gym").mkdir()
+    sh.copy2(a, music / "Gym" / "Lady - Modjo.wav"); _old(music / "Gym" / "Lady - Modjo.wav")
+    c.post("/api/library/scan")
+    assert len(c.get("/api/tracks").json()) == 2
+    pls = {p["name"]: p for p in c.get("/api/playlists").json()}
+    assert pls["Gym"]["track_ids"] == [lady] and pls["HOUSE"]["track_ids"] == [lady]
+    # delete it from HOUSE in Explorer: it leaves HOUSE only
+    a.unlink()
+    c.post("/api/library/scan")
+    pls = {p["name"]: p for p in c.get("/api/playlists").json()}
+    assert pls["HOUSE"]["track_ids"] == [] and pls["Gym"]["track_ids"] == [lady]
+    assert any(t["id"] == lady for t in c.get("/api/tracks").json())
+    # delete the Gym folder in Explorer: the last copy is gone, so the song and the playlist are gone
+    sh.rmtree(music / "Gym")
+    c.post("/api/library/scan")
+    assert [t["title"] for t in c.get("/api/tracks").json()] == ["Loose"]
+    assert "Gym" not in {p["name"] for p in c.get("/api/playlists").json()}
+
+
+def test_folders_are_playlists_app_side(tmp_path, monkeypatch):
+    """MIXR: a new playlist is a folder with hard links; removing the last copy keeps the song;
+    rename renames the folder; deleting the playlist keeps every song in the library."""
+    import os
+    c, music = _music_client(tmp_path, monkeypatch)
+    music.mkdir(parents=True, exist_ok=True)
+    for i, n in enumerate(["One", "Two", "Three"]):
+        p = music / f"{n}.wav"; small_song(p, bpm=110.0 + i, seed=10 + i); _old(p)
+    c.post("/api/library/scan")
+    ids = {t["title"]: t["id"] for t in c.get("/api/tracks").json()}
+    pid = c.post("/api/playlists", json={"name": "Warm Up", "track_ids": [ids["Two"], ids["One"]]}).json()["id"]
+    assert (music / "Warm Up").is_dir()
+    assert os.path.samefile(music / "Warm Up" / "Two.wav", music / "Two.wav")  # a hard link, not a copy
+    pl = next(p for p in c.get("/api/playlists").json() if p["id"] == pid)
+    assert pl["track_ids"] == [ids["Two"], ids["One"]] and pl["folder"] == "Warm Up"  # order kept
+    # add and remove in the app
+    c.put(f"/api/playlists/{pid}", json={"track_ids": [ids["Three"], ids["Two"]]})
+    assert sorted(p.name for p in (music / "Warm Up").iterdir()) == ["Three.wav", "Two.wav"]
+    assert (music / "One.wav").exists()  # removing a linked copy never touches the original
+    # a song whose only copy is in the playlist folder moves to the top folder when removed
+    (music / "Two.wav").unlink(); c.post("/api/library/scan")
+    c.put(f"/api/playlists/{pid}", json={"track_ids": [ids["Three"]]})
+    assert (music / "Two.wav").exists() and ids["Two"] in [t["id"] for t in c.get("/api/tracks").json()]
+    # rename = rename the folder
+    c.put(f"/api/playlists/{pid}", json={"name": "Peak Time"})
+    assert (music / "Peak Time").is_dir() and not (music / "Warm Up").exists()
+    pl = next(p for p in c.get("/api/playlists").json() if p["id"] == pid)
+    assert pl["name"] == "Peak Time" and pl["track_ids"] == [ids["Three"]]
+    # delete the playlist: folder gone, songs stay
+    c.delete(f"/api/playlists/{pid}")
+    assert not (music / "Peak Time").exists()
+    assert len(c.get("/api/tracks").json()) == 3
+    assert not c.get("/api/playlists").json()
+
+
+def test_upload_into_playlist_and_delete_everywhere(tmp_path, monkeypatch):
+    c, music = _music_client(tmp_path, monkeypatch)
+    music.mkdir(parents=True, exist_ok=True)
+    pid = c.post("/api/playlists", json={"name": "Crate"}).json()["id"]
+    wav = tmp_path / "New One.wav"; small_song(wav, seed=21)
+    tid = c.post(f"/api/tracks?playlist_id={pid}", files=[("files", ("New One.wav", wav.read_bytes(), "audio/wav"))]).json()[0]["id"]
+    assert (music / "Crate" / "New One.wav").exists()
+    assert next(p for p in c.get("/api/playlists").json() if p["id"] == pid)["track_ids"] == [tid]
+    wait_ready(c, tid)
+    c.post("/api/playlists", json={"name": "Second", "track_ids": [tid]})
+    c.delete(f"/api/tracks/{tid}")  # deleting the song removes it from every folder
+    assert not (music / "Crate" / "New One.wav").exists() and not (music / "Second" / "New One.wav").exists()
+    assert c.get("/api/tracks").json() == []
+
+
+def test_old_playlists_become_folders(tmp_path, monkeypatch):
+    c, music = _music_client(tmp_path, monkeypatch)
+    music.mkdir(parents=True, exist_ok=True)
+    p = music / "Song.wav"; small_song(p, seed=31); _old(p)
+    c.post("/api/library/scan")
+    tid = c.get("/api/tracks").json()[0]["id"]
+    S = c.app.state.S
+    pid = S.db.x("INSERT INTO playlists (name, created) VALUES (?,?)", ("Old Set", time.time()))  # pre-folder playlist
+    S.db.set_playlist_tracks(pid, [tid])
+    c2 = make_client(tmp_path)
+    c2.post("/api/library/scan")
+    assert (music / "Old Set" / "Song.wav").exists()
+    pl = next(x for x in c2.get("/api/playlists").json() if x["name"] == "Old Set")
+    assert pl["track_ids"] == [tid] and pl["folder"] == "Old Set"
