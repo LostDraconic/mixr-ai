@@ -482,6 +482,14 @@ def create_app(data_dir: Optional[Path] = None) -> FastAPI:
             log.exception("lyrics failed")
             set_lyrics(tid, status="failed", error=str(e))
 
+    # transcriptions cut off by closing the app pick up again on the next start
+    for r in S.db.q("SELECT track_id FROM lyrics WHERE status IN ('queued', 'running')"):
+        if ly.available() and S.db.track(r["track_id"]):
+            set_lyrics(r["track_id"], status="queued", progress=0.0)
+            S.lyric_pool.submit(run_lyrics, r["track_id"], ly.DEFAULT_MODEL)
+        else:
+            S.db.x("DELETE FROM lyrics WHERE track_id=?", (r["track_id"],))
+
     @app.get("/api/lyrics/status")
     def lyrics_status():
         return {"available": ly.available(), "model": ly.DEFAULT_MODEL}
