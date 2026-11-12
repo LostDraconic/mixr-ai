@@ -191,7 +191,7 @@ export function Library() {
     const cur = useStore.getState().lib;
     if (cur.order.join(',') !== order.join(',')) useStore.getState().set({ lib: { order, selected: cur.selected } });
   }, [grouped]);
-  useEffect(() => { if (selected != null) document.getElementById(`trk-${selected}`)?.scrollIntoView({ block: 'nearest' }); }, [selected]);
+  useEffect(() => { if (selected != null) document.getElementById(`trk-${selected}`)?.scrollIntoView({ block: 'nearest', inline: 'nearest' }); }, [selected]);
 
   const upload = async (files: File[]) => {
     const audio = files.filter((f) => /\.(mp3|wav|flac|ogg|oga|m4a|aac|aif|aiff|opus)$/i.test(f.name));

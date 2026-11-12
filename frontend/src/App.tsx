@@ -115,21 +115,21 @@ export default function App() {
   useKeyboard();
   const [big, setBig] = useState(false);
   return (
-    <div className={`grid h-full gap-2 overflow-y-auto bg-[radial-gradient(ellipse_at_top,_#141a2a_0%,_#07080b_60%)] p-2 ${perf ? 'grid-rows-[auto_minmax(200px,1fr)_auto]' : 'grid-rows-[auto_minmax(130px,19vh)_auto_minmax(240px,1fr)]'}`}>
+    <div className={`grid h-full w-full grid-cols-[minmax(0,1fr)] gap-2 overflow-y-auto overflow-x-clip bg-[radial-gradient(ellipse_at_top,_#141a2a_0%,_#07080b_60%)] p-2 ${perf ? 'grid-rows-[auto_minmax(200px,1fr)_auto]' : 'grid-rows-[auto_minmax(130px,19vh)_auto_minmax(240px,1fr)]'}`}>
       <Header />
-      <div className="min-h-0"><Waveforms /></div>
-      <div className="grid grid-cols-[1fr_auto_1fr] gap-2">
+      <div className="min-h-0 min-w-0"><Waveforms /></div>
+      <div className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] gap-2">
         <Deck deck={0} />
         <Mixer />
         <Deck deck={1} />
       </div>
-      {!perf && <div className={`panel flex min-h-0 flex-col ${big ? 'fixed inset-x-2 bottom-2 top-[52px] z-30 !bg-ink-950 shadow-panel' : ''}`}>
-        <div className="flex border-b border-ink-700 px-2">
+      {!perf && <div className={`panel flex min-h-0 min-w-0 flex-col overflow-x-clip ${big ? 'fixed inset-x-2 bottom-2 top-[52px] z-30 !bg-ink-950 shadow-panel' : ''}`}>
+        <div className="flex min-w-0 border-b border-ink-700 px-2">
           {TABS.map((t) => <button key={t.id} className={`tab ${tab === t.id ? 'tab-on' : ''}`} onClick={() => set({ tab: t.id })}>{t.label}</button>)}
-          <div className="ml-auto self-center text-[9px] text-ink-500">Q/W/E play·cue·sync A — P/O/I B — 1-4 / 7-0 hot cues — ←→ xfader — Esc take over</div>
+          <div className="ml-auto min-w-0 truncate self-center text-[9px] text-ink-500">Q/W/E play·cue·sync A — P/O/I B — 1-4 / 7-0 hot cues — ←→ xfader — Esc take over</div>
           <button className="btn my-1 ml-2 !py-0" title={big ? 'Back to the decks (they keep playing)' : 'Give this panel the whole window (the decks keep playing)'} onClick={() => setBig(!big)}>{big ? '⤡ Shrink' : '⤢ Expand'}</button>
         </div>
-        <div className="min-h-0 flex-1 p-2">
+        <div className="min-h-0 min-w-0 flex-1 overflow-x-clip p-2">
           {tab === 'library' && <Library />}
           {tab === 'ai' && <AIPanel />}
           {tab === 'lab' && <TransitionLab />}
