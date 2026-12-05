@@ -32,7 +32,7 @@
     "afterPack": "sign-mac.js",
     "mac": {
       "target": "dmg",
-      "icon": "build/icon.png",
+      "icon": "../website/assets/mixr-icon-512.png",
       "category": "public.app-category.music",
       "minimumSystemVersion": "15.0",
       "extendInfo": {
