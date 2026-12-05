@@ -27,7 +27,6 @@ async function smoke(executablePath, audioPath) {
       return current.status;
     }, { timeout: 180_000 }).toBe('ready');
 
-    await page.getByText('Click to start the audio engine').click();
     await page.waitForFunction(() => window.mixr?.ctx?.state === 'running');
     await page.evaluate(async (id) => {
       const trackResponse = await fetch(`/api/tracks/${id}`);
