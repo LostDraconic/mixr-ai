@@ -43,10 +43,10 @@ analysis engine and interface are bundled.
 Both desktop builds use MIXR's built-in DSP stem separation and open a native **Save** dialog for exported mixes.
 `F11` toggles fullscreen; `Cmd+Shift+F12` (Mac) or `Ctrl+Shift+F12` (Windows) opens the developer tools.
 
-## Import a Spotify playlist
+## Import from Spotify
 
 In the desktop **Library**, choose **Import Spotify playlist** and paste any public Spotify playlist link.
-Public links need no Spotify sign-in or client ID. Spotify's public view exposes up to 100 items.
+Public links need no Spotify sign-in or client ID. MIXR checks up to 100 items, depending on how many Spotify's public page returns.
 To import a playlist you own or collaborate on through Spotify sign-in, turn on that option in the dialog,
 enter a Spotify Web API client ID and register the loopback redirect URI shown. Spotify requires Premium to own
 a development-mode app.
@@ -54,6 +54,9 @@ a development-mode app.
 MIXR matches tracks against your local library, then uses Jamendo to download matching recordings that are
 available for download and remix. No Jamendo setup is needed. Downloads are added as local files, and the
 results list their source and license alongside any skips. Spotify audio and previews are never downloaded.
+
+For a single song, open **Downloads**, paste its Spotify track link and click **Download song**. The same tab
+lists tracks saved by both song and playlist imports and lets you load them directly onto either deck.
 
 ## Song requests from the crowd
 
@@ -426,7 +429,7 @@ Legend: ✅ working and covered by automated tests · 🟡 working, with known l
 - The Demucs code path installed and was detected in development but could not *run* there, because the
   development folder was too deep (the path-length issue above). The DSP fallback was verified: its stems sum back
   to the mix within 0.015 %, and its vocal stem is 2.2× louder in vocal sections than in instrumental ones.
-- Your audio files stay local. On request, playlist import reads Spotify track metadata and can look for separately
+- Your audio files stay local. On request, song and playlist imports read Spotify track metadata and can look for separately
   downloadable recordings on Jamendo. Track analysis and mixing run on your computer.
 
 ## Data locations

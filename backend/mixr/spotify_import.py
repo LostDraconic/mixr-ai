@@ -1,4 +1,4 @@
-"""Desktop playlist import: one local, short-lived Spotify authorization and background job."""
+"""Desktop Spotify song and playlist imports, backed by one download worker."""
 from __future__ import annotations
 
 import base64
@@ -22,6 +22,7 @@ from . import playlist_sources as sources
 log = logging.getLogger("mixr.spotify_import")
 ROUTE = "/api/playlists/spotify"
 CALLBACK = f"{ROUTE}/callback"
+DOWNLOAD_ROUTE = "/api/downloads/spotify"
 HEADERS = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}
 DEFAULT_JAMENDO_CLIENT_ID = "3b2008d9"
 
@@ -34,23 +35,29 @@ def require_local(request: Request, check_origin: bool = True) -> None:
         if request.headers.get("sec-fetch-site") == "cross-site" or (origin and not re.fullmatch(
             r"http://(?:127\.0\.0\.1|localhost)(?::[0-9]{1,5})?", origin
         )):
-            raise HTTPException(403, "Open MIXR directly to import a playlist.")
+            raise HTTPException(403, "Open MIXR directly to import from Spotify.")
 
 
 def mount(app: FastAPI, state, import_file) -> None:
     lock = threading.Lock()
     pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="spotify-import")
     job: dict | None = None
+    download_job: dict | None = None
     pending: dict | None = None
     spotify_configured = bool(os.getenv("MIXR_SPOTIFY_CLIENT_ID", "").strip())
     jamendo_id = os.getenv("MIXR_JAMENDO_CLIENT_ID", "").strip() or DEFAULT_JAMENDO_CLIENT_ID
 
-    def snapshot() -> dict:
-        return {"job": {**job, "items": list(job["items"])} if job else None, "spotify_configured": spotify_configured}
+    def snapshot(current: dict | None) -> dict:
+        return {"job": {**current, "items": list(current["items"])} if current else None,
+                "spotify_configured": spotify_configured}
 
-    def update(**fields) -> None:
+    def update(current: dict, **fields) -> None:
         with lock:
-            job.update(fields)
+            current.update(fields)
+
+    def check_idle() -> None:
+        if (job and job["status"] == "running") or (download_job and download_job["status"] == "running"):
+            raise HTTPException(409, "Wait for the current Spotify import to finish.")
 
     def expire() -> None:
         nonlocal pending
@@ -111,15 +118,18 @@ def mount(app: FastAPI, state, import_file) -> None:
         finally:
             path.unlink(missing_ok=True)
 
-    def run_import(pid: str, auth: dict | None = None, code: str = "") -> None:
+    def run_import(current: dict, spotify_id: str, auth: dict | None = None, code: str = "", *, single: bool = False) -> None:
         try:
-            if auth is None:
-                name, tracks, truncated = sources.spotify_public_playlist(pid)
+            if single:
+                song = sources.spotify_public_track(spotify_id)
+                name, tracks, truncated = song.title, [song], False
+            elif auth is None:
+                name, tracks, truncated = sources.spotify_public_playlist(spotify_id)
             else:
                 token = sources.spotify_token(code, auth["verifier"], auth["client_id"], auth["redirect_uri"])
-                name, tracks, truncated = sources.spotify_playlist(pid, token)
+                name, tracks, truncated = sources.spotify_playlist(spotify_id, token)
                 del token
-            update(name=name, total=len(tracks), truncated=truncated)
+            update(current, name=name, total=len(tracks), truncated=truncated)
             library = local_library()
             catalog_error = None
             results: list[dict] = []
@@ -155,7 +165,7 @@ def mount(app: FastAPI, state, import_file) -> None:
                             except sources.SourceError as exc:
                                 catalog_error = str(exc)
                                 candidate = None
-                                update(warning=catalog_error)
+                                update(current, warning=catalog_error)
                             if candidate:
                                 result.update(ingest_download(candidate, Path(tmp) / "audio.mp3"))
                             else:
@@ -164,20 +174,45 @@ def mount(app: FastAPI, state, import_file) -> None:
                     if "track_id" in result and result["track_id"] not in imported:
                         imported.append(result["track_id"])
                     results.append(result)
-                    update(items=list(results))
+                    update(current, items=list(results))
             playlist_id = None
-            if imported:
-                playlist_id, members = save_playlist(pid, name, imported)
+            if imported and not single:
+                playlist_id, members = save_playlist(spotify_id, name, imported)
                 results = [
                     {**item, "status": "skipped", "reason": "The file left your library during import."}
                     if "track_id" in item and item["track_id"] not in members else item for item in results
                 ]
-            update(status="complete", playlist_id=playlist_id, items=results)
+            update(current, status="complete", playlist_id=playlist_id, items=results)
         except sources.SourceError as exc:
-            update(status="failed", error=str(exc))
+            update(current, status="failed", error=str(exc))
         except Exception:
-            log.exception("Spotify playlist import failed")
-            update(status="failed", error="Couldn't finish the import. Downloaded files are still in your library.")
+            log.exception("Spotify import failed")
+            update(current, status="failed", error="Couldn't finish the import. Downloaded files are still in your library.")
+
+    @app.get(DOWNLOAD_ROUTE)
+    def download_status(request: Request, response: Response):
+        require_local(request)
+        response.headers.update(HEADERS)
+        with lock:
+            return snapshot(download_job)
+
+    @app.post(DOWNLOAD_ROUTE)
+    def start_download(request: Request, response: Response, body: dict = Body(...)):
+        nonlocal download_job
+        require_local(request)
+        response.headers.update(HEADERS)
+        song_id = sources.spotify_link_id(str(body.get("url") or "")[:2048], "track")
+        if not song_id:
+            raise HTTPException(400, "Paste a Spotify song link from open.spotify.com/track/.")
+        with lock:
+            expire()
+            check_idle()
+            if pending:
+                raise HTTPException(409, "Finish or cancel Spotify sign-in for the playlist first.")
+            download_job = {"status": "running", "spotify_url": f"https://open.spotify.com/track/{song_id}",
+                            "items": [], "total": 1}
+            pool.submit(run_import, download_job, song_id, single=True)
+            return snapshot(download_job)
 
     @app.get(ROUTE)
     def status(request: Request, response: Response):
@@ -185,14 +220,14 @@ def mount(app: FastAPI, state, import_file) -> None:
         response.headers.update(HEADERS)
         with lock:
             expire()
-            return snapshot()
+            return snapshot(job)
 
     @app.post(ROUTE)
     def start(request: Request, response: Response, body: dict = Body(...)):
         nonlocal job, pending
         require_local(request)
         response.headers.update(HEADERS)
-        pid = sources.spotify_playlist_id(str(body.get("url") or "")[:2048])
+        pid = sources.spotify_link_id(str(body.get("url") or "")[:2048], "playlist")
         if not pid:
             raise HTTPException(400, "Paste a Spotify playlist link from open.spotify.com.")
         wants_sign_in = body.get("spotify_sign_in", bool(body.get("spotify_client_id"))) is True
@@ -200,12 +235,11 @@ def mount(app: FastAPI, state, import_file) -> None:
         if not wants_sign_in:
             with lock:
                 expire()
-                if job and job["status"] == "running":
-                    raise HTTPException(409, "A playlist import is already running.")
+                check_idle()
                 pending = None
                 job = {"status": "running", "spotify_url": playlist_url, "public": True, "items": [], "total": 0}
-                pool.submit(run_import, pid)
-                return snapshot()
+                pool.submit(run_import, job, pid)
+                return snapshot(job)
 
         client_id = str(body.get("spotify_client_id") or os.getenv("MIXR_SPOTIFY_CLIENT_ID", "")).strip()
         if not re.fullmatch(r"[A-Za-z0-9]{32}", client_id):
@@ -221,13 +255,12 @@ def mount(app: FastAPI, state, import_file) -> None:
         })
         with lock:
             expire()
-            if job and job["status"] == "running":
-                raise HTTPException(409, "A playlist import is already running.")
+            check_idle()
             pending = {"csrf": csrf, "verifier": verifier, "expires": time.monotonic() + 600,
                        "playlist_id": pid, "client_id": client_id, "redirect_uri": redirect_uri}
             job = {"status": "authorizing", "authorize_url": authorize_url, "spotify_url": playlist_url,
                    "items": [], "total": 0}
-            return snapshot()
+            return snapshot(job)
 
     @app.delete(ROUTE)
     def clear(request: Request, response: Response):
@@ -238,7 +271,7 @@ def mount(app: FastAPI, state, import_file) -> None:
             if job and job["status"] == "running":
                 raise HTTPException(409, "Wait for the current playlist import to finish.")
             job = pending = None
-            return snapshot()
+            return snapshot(job)
 
     @app.get(CALLBACK, response_class=HTMLResponse)
     def callback(request: Request, state: str = "", code: str = ""):
@@ -255,5 +288,5 @@ def mount(app: FastAPI, state, import_file) -> None:
                 job.update(status="failed", authorize_url=None, error="Spotify sign-in was declined. Start again to give MIXR playlist access.")
                 return HTMLResponse("<h1>Spotify sign-in declined</h1><p>Return to MIXR AI.</p>", headers=HEADERS)
             job.update(status="running", authorize_url=None)
-            pool.submit(run_import, auth["playlist_id"], auth, code)
+            pool.submit(run_import, job, auth["playlist_id"], auth, code)
         return HTMLResponse("<h1>Import started</h1><p>You can close this tab and return to MIXR AI.</p>", headers=HEADERS)

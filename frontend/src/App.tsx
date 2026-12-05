@@ -8,6 +8,7 @@ import { ControllersPanel } from './ui/ControllersPanel';
 import { RequestsButton } from './ui/RequestsButton';
 import { AIPanel } from './ui/AIPanel';
 import { Deck } from './ui/Deck';
+import { DownloadsPanel } from './ui/DownloadsPanel';
 import { Library } from './ui/Library';
 import { Mixer } from './ui/Mixer';
 import { SetlistPanel } from './ui/SetlistPanel';
@@ -17,7 +18,8 @@ import { Waveforms } from './ui/Waveforms';
 import { useRaf } from './ui/controls';
 
 const TABS: { id: BottomTab; label: string }[] = [
-  { id: 'library', label: 'Library' }, { id: 'ai', label: 'AI DJ' }, { id: 'lab', label: 'Transition Lab' },
+  { id: 'library', label: 'Library' }, { id: 'downloads', label: 'Downloads' },
+  { id: 'ai', label: 'AI DJ' }, { id: 'lab', label: 'Transition Lab' },
   { id: 'editor', label: 'Timeline Editor' }, { id: 'setlist', label: 'Setlist' }, { id: 'record', label: 'Record' },
   { id: 'hardware', label: 'Controllers' },
 ];
@@ -125,12 +127,13 @@ export default function App() {
       </div>
       {!perf && <div className={`panel flex min-h-0 min-w-0 flex-col overflow-x-clip ${big ? 'fixed inset-x-2 bottom-2 top-[52px] z-30 !bg-ink-950 shadow-panel' : ''}`}>
         <div className="flex min-w-0 border-b border-ink-700 px-2">
-          {TABS.map((t) => <button key={t.id} className={`tab ${tab === t.id ? 'tab-on' : ''}`} onClick={() => set({ tab: t.id })}>{t.label}</button>)}
+          {TABS.filter((t) => !WEB || t.id !== 'downloads').map((t) => <button key={t.id} className={`tab ${tab === t.id ? 'tab-on' : ''}`} onClick={() => set({ tab: t.id })}>{t.label}</button>)}
           <div className="ml-auto min-w-0 truncate self-center text-[9px] text-ink-500">Q/W/E play·cue·sync A — P/O/I B — 1-4 / 7-0 hot cues — ←→ xfader — Esc take over</div>
           <button className="btn my-1 ml-2 !py-0" title={big ? 'Back to the decks (they keep playing)' : 'Give this panel the whole window (the decks keep playing)'} onClick={() => setBig(!big)}>{big ? '⤡ Shrink' : '⤢ Expand'}</button>
         </div>
         <div className="min-h-0 min-w-0 flex-1 overflow-x-clip p-2">
           {tab === 'library' && <Library />}
+          {!WEB && tab === 'downloads' && <DownloadsPanel />}
           {tab === 'ai' && <AIPanel />}
           {tab === 'lab' && <TransitionLab />}
           {tab === 'editor' && <TimelineEditor />}

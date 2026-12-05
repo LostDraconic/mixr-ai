@@ -4,8 +4,9 @@ import io
 import json
 import sys
 import time
-from base64 import urlsafe_b64encode
+from base64 import b64encode, urlsafe_b64encode
 from pathlib import Path
+from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlsplit
 
 import numpy as np
@@ -19,6 +20,7 @@ from mixr import main, playlist_sources as sources  # noqa: E402
 PLAYLIST_ID = "Ab1" * 7 + "2"
 URL = f"https://open.spotify.com/playlist/{PLAYLIST_ID}"
 ROUTE = "/api/playlists/spotify"
+DOWNLOAD_ROUTE = "/api/downloads/spotify"
 FIRST = sources.Recording("Zebra", "First Artist", "First Album", 4)
 SECOND = sources.Recording("Adder", "Second Artist", "Second Album", 4)
 UNLICENSED = sources.Recording("No Remix", "Example Artist", "Example Album", 4)
@@ -84,15 +86,15 @@ def complete_import(client, params):
     return wait_for_import(client)
 
 
-def wait_for_import(client):
+def wait_for_import(client, route=ROUTE):
     deadline = time.monotonic() + 5
     while time.monotonic() < deadline:
-        status = client.get(ROUTE).json()["job"]
+        status = client.get(route).json()["job"]
         if status["status"] != "running":
             assert status["status"] == "complete", status
             return status
         time.sleep(0.02)
-    raise AssertionError("playlist import did not finish")
+    raise AssertionError("Spotify import did not finish")
 
 
 def test_public_playlist_import_needs_no_client_or_sign_in(tmp_path, monkeypatch):
@@ -123,6 +125,89 @@ def test_public_playlist_import_needs_no_client_or_sign_in(tmp_path, monkeypatch
     playlists = client.get("/api/playlists").json()
     assert playlists[0]["name"] == playlist["title"]
     assert playlists[0]["track_ids"] == [local["id"]]
+
+
+def spotify_page(uri, entity):
+    state = b64encode(json.dumps({"entities": {"items": {uri: entity}}}).encode()).decode()
+    return io.BytesIO(f'<script id="initialState">{state}</script>'.encode())
+
+
+def test_public_playlist_falls_back_to_standard_page(tmp_path, monkeypatch):
+    client = api_client(tmp_path, monkeypatch)
+    wav = tmp_path / "local.wav"
+    sf.write(wav, np.zeros(176400), 44100)
+    local = client.post("/api/tracks", files={"files": ("local.wav", wav.read_bytes())}).json()[0]
+    client.patch(f"/api/tracks/{local['id']}", json={"title": FIRST.title, "artist": FIRST.artist, "album": FIRST.album})
+    track = {"uri": f"spotify:track:{SONG_ID}", "identityTrait": {
+        "name": FIRST.title, "contributors": {"items": [{"name": FIRST.artist}]},
+        "contentHierarchyParent": {"identityTrait": {"name": FIRST.album}},
+    }, "consumptionExperienceTrait": {"duration": {"seconds": FIRST.seconds}}}
+
+    class Opener:
+        def open(self, request, **_):
+            assert not request.has_header("Authorization")
+            if request.full_url == f"https://open.spotify.com/embed/playlist/{PLAYLIST_ID}":
+                raise HTTPError(request.full_url, 404, "Not found", {}, io.BytesIO())
+            assert request.full_url == URL
+            return spotify_page(f"spotify:playlist:{PLAYLIST_ID}", {"name": "Public playlist", "content": {
+                "totalCount": 3, "items": [{"itemV3": {"data": track}}, {"itemV3": {"data": {"uri": "spotify:episode:xyz"}}}],
+            }})
+
+    monkeypatch.setattr(sources, "_provider_opener", Opener)
+    assert client.post(ROUTE, json={"url": URL}).status_code == 200
+    job = wait_for_import(client)
+    assert job["truncated"] and job["total"] == 2
+    assert [item["status"] for item in job["items"]] == ["library", "skipped"]
+    assert client.get("/api/playlists").json()[0]["track_ids"] == [local["id"]]
+
+
+def test_song_download_saves_a_playable_file_without_creating_a_playlist(tmp_path, monkeypatch):
+    client = api_client(tmp_path, monkeypatch)
+    mp3 = tmp_path / "provider.mp3"
+    sf.write(mp3, np.sin(np.arange(176400) / 8) * 0.2, 44100)
+    audio_bytes = mp3.read_bytes()
+    track_url = f"https://open.spotify.com/track/{SONG_ID}"
+
+    class AudioStream(io.BytesIO):
+        headers = {"Content-Length": str(len(audio_bytes))}
+
+    class Opener:
+        def open(self, target, **_):
+            if target == jamendo_item(FIRST)["audiodownload"]:
+                return AudioStream(audio_bytes)
+            assert target.full_url == track_url
+            assert not target.has_header("Authorization")
+            return spotify_page(f"spotify:track:{SONG_ID}", {
+                "name": FIRST.title, "albumOfTrack": {"name": FIRST.album},
+                "duration": {"totalMilliseconds": FIRST.seconds * 1000},
+                "firstArtist": {"items": [{"profile": {"name": FIRST.artist}}]},
+            })
+
+    def catalog(request, provider):
+        assert provider == "Jamendo"
+        assert parse_qs(urlsplit(request.full_url).query)["client_id"] == [main.spotify_import.DEFAULT_JAMENDO_CLIENT_ID]
+        return mock_catalog([jamendo_item(FIRST)])
+
+    monkeypatch.setattr(sources, "_provider_opener", Opener)
+    monkeypatch.setattr(sources, "_json", catalog)
+    assert client.post(DOWNLOAD_ROUTE, json={"url": URL}).status_code == 400
+    assert client.post(ROUTE, json={"url": track_url}).status_code == 400
+    assert client.post(DOWNLOAD_ROUTE, json={"url": track_url + "?si=shared"}).status_code == 200
+    job = wait_for_import(client, DOWNLOAD_ROUTE)
+    item = job["items"][0]
+    assert item["status"] == "downloaded"
+    assert item["license_url"] == "https://creativecommons.org/licenses/by-sa/4.0/"
+    saved = client.get("/api/tracks").json()[0]
+    assert saved["source_url"] == item["source_url"]
+    assert saved["license_url"] == item["license_url"]
+    assert client.get(f"/api/tracks/{item['track_id']}/audio").content == audio_bytes
+    assert client.get(ROUTE).json()["job"] is None
+    assert client.get("/api/playlists").json() == []
+
+    assert client.post(DOWNLOAD_ROUTE, json={"url": track_url}).status_code == 200
+    retry = wait_for_import(client, DOWNLOAD_ROUTE)["items"][0]
+    assert (retry["status"], retry["track_id"]) == ("library", item["track_id"])
+    assert len(client.get("/api/tracks").json()) == 1
 
 
 def test_import_uses_local_and_downloaded_audio_and_keeps_order_on_retry(tmp_path, monkeypatch):

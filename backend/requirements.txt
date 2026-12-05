@@ -6,6 +6,7 @@ scipy>=1.11
 librosa>=0.10.2
 soundfile>=0.12.1
 mutagen>=1.47
+certifi>=2024.8.30
 pyobjc-framework-Cocoa>=10; sys_platform == "darwin"
 # lyrics transcription for wordplay (local Whisper; the model downloads once on first use)
 faster-whisper>=1.0

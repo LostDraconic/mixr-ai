@@ -18,6 +18,7 @@ interface SpotifyImportItem {
   artist: string;
   status: 'library' | 'downloaded' | 'skipped' | 'repeated';
   reason?: string;
+  track_id?: number;
   source_url?: string;
   license_url?: string;
 }
@@ -39,11 +40,14 @@ export interface SpotifyImportState {
   } | null;
 }
 
-async function spotifyImportRequest(init?: RequestInit): Promise<SpotifyImportState> {
-  const response = await fetch('/api/playlists/spotify', init);
+const SPOTIFY_PLAYLIST = '/api/playlists/spotify';
+const SPOTIFY_DOWNLOAD = '/api/downloads/spotify';
+
+async function spotifyImportRequest(path: string, init?: RequestInit): Promise<SpotifyImportState> {
+  const response = await fetch(path, init);
   if (!response.ok) {
     const error = await response.json().catch(() => null);
-    throw new Error(error?.detail || 'Couldn’t reach the playlist importer.');
+    throw new Error(error?.detail || 'Couldn’t reach the Spotify importer.');
   }
   return response.json();
 }
@@ -69,10 +73,13 @@ const serverApi = {
     fetch(`/api/tracks/${id}/analysis`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }).then((r) => j<Track & { analysis: Analysis }>(r)),
   stems: (id: number, prefer = 'auto') => fetch(`/api/tracks/${id}/stems?prefer=${prefer}`, { method: 'POST' }).then((r) => j<{ status: string }>(r)),
   playlists: () => fetch('/api/playlists').then((r) => j<{ id: number; name: string; track_ids: number[]; folder?: string | null }[]>(r)),
-  spotifyImport: () => spotifyImportRequest(),
+  spotifyImport: () => spotifyImportRequest(SPOTIFY_PLAYLIST),
   startSpotifyImport: (body: { url: string; spotify_sign_in?: boolean; spotify_client_id?: string }) =>
-    spotifyImportRequest({ method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }),
-  clearSpotifyImport: () => spotifyImportRequest({ method: 'DELETE' }),
+    spotifyImportRequest(SPOTIFY_PLAYLIST, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }),
+  clearSpotifyImport: () => spotifyImportRequest(SPOTIFY_PLAYLIST, { method: 'DELETE' }),
+  spotifyDownload: () => spotifyImportRequest(SPOTIFY_DOWNLOAD),
+  startSpotifyDownload: (url: string) =>
+    spotifyImportRequest(SPOTIFY_DOWNLOAD, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ url }) }),
   newPlaylist: (name: string, track_ids: number[] = []) => fetch('/api/playlists', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name, track_ids }) }).then((r) => j<{ id: number }>(r)),
   putPlaylist: (id: number, body: { name?: string; track_ids?: number[]; add?: number[]; remove?: number[] }) => fetch(`/api/playlists/${id}`, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }).then((r) => j(r)),
   delPlaylist: (id: number) => fetch(`/api/playlists/${id}`, { method: 'DELETE' }).then((r) => j(r)),

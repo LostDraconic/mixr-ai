@@ -3,7 +3,7 @@ import { defaultSettings, styleById } from '../brain/styles';
 import type { PlannerSettings, Track, TransitionPlan } from '../brain/types';
 
 export type AiMode = 'autopilot' | 'copilot' | 'manual';
-export type BottomTab = 'library' | 'ai' | 'lab' | 'editor' | 'setlist' | 'record' | 'hardware';
+export type BottomTab = 'library' | 'downloads' | 'ai' | 'lab' | 'editor' | 'setlist' | 'record' | 'hardware';
 
 export interface DeckUI {
   trackId: number | null; loading: boolean; error: string | null;
