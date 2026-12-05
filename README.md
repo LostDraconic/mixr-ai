@@ -51,9 +51,9 @@ To import a playlist you own or collaborate on through Spotify sign-in, turn on 
 enter a Spotify Web API client ID and register the loopback redirect URI shown. Spotify requires Premium to own
 a development-mode app.
 
-MIXR matches tracks against your local library. Add a free Jamendo developer client ID to also download matching
-recordings that are available for download and remix. Downloads are added as local files, and the results list
-their source and license alongside any skips. Spotify audio and previews are never downloaded.
+MIXR matches tracks against your local library, then uses Jamendo to download matching recordings that are
+available for download and remix. No Jamendo setup is needed. Downloads are added as local files, and the
+results list their source and license alongside any skips. Spotify audio and previews are never downloaded.
 
 ## Song requests from the crowd
 

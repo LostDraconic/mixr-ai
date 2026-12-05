@@ -24,7 +24,6 @@ interface SpotifyImportItem {
 
 export interface SpotifyImportState {
   spotify_configured: boolean;
-  jamendo_configured: boolean;
   job: {
     status: 'authorizing' | 'running' | 'complete' | 'failed';
     spotify_url: string;
@@ -71,7 +70,7 @@ const serverApi = {
   stems: (id: number, prefer = 'auto') => fetch(`/api/tracks/${id}/stems?prefer=${prefer}`, { method: 'POST' }).then((r) => j<{ status: string }>(r)),
   playlists: () => fetch('/api/playlists').then((r) => j<{ id: number; name: string; track_ids: number[]; folder?: string | null }[]>(r)),
   spotifyImport: () => spotifyImportRequest(),
-  startSpotifyImport: (body: { url: string; spotify_sign_in?: boolean; spotify_client_id?: string; jamendo_client_id?: string }) =>
+  startSpotifyImport: (body: { url: string; spotify_sign_in?: boolean; spotify_client_id?: string }) =>
     spotifyImportRequest({ method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }),
   clearSpotifyImport: () => spotifyImportRequest({ method: 'DELETE' }),
   newPlaylist: (name: string, track_ids: number[] = []) => fetch('/api/playlists', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name, track_ids }) }).then((r) => j<{ id: number }>(r)),

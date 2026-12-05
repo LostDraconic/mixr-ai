@@ -71,7 +71,7 @@ def api_client(tmp_path, monkeypatch):
 
 
 def start(client):
-    result = client.post(ROUTE, json={"url": URL + "?si=xyz", "spotify_client_id": "a" * 32, "jamendo_client_id": "test"})
+    result = client.post(ROUTE, json={"url": URL + "?si=xyz", "spotify_client_id": "a" * 32})
     assert result.status_code == 200
     authorize = urlsplit(result.json()["job"]["authorize_url"])
     assert authorize.hostname == "accounts.spotify.com"
@@ -158,7 +158,9 @@ def test_import_uses_local_and_downloaded_audio_and_keeps_order_on_retry(tmp_pat
                                   spotify_item(FIRST), {**spotify_item(SECOND), "is_local": True}], "next": None}
             return {"name": "Dance Practice"}
         assert provider == "Jamendo"
-        title = parse_qs(url.query)["name"][0]
+        query = parse_qs(url.query)
+        assert query["client_id"] == [main.spotify_import.DEFAULT_JAMENDO_CLIENT_ID]
+        title = query["name"][0]
         calls.append(title)
         if title == SECOND.title:
             return mock_catalog([jamendo_item(SECOND)])

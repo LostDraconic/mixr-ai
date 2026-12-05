@@ -23,6 +23,7 @@ log = logging.getLogger("mixr.spotify_import")
 ROUTE = "/api/playlists/spotify"
 CALLBACK = f"{ROUTE}/callback"
 HEADERS = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}
+DEFAULT_JAMENDO_CLIENT_ID = "3b2008d9"
 
 
 def require_local(request: Request, check_origin: bool = True) -> None:
@@ -41,13 +42,11 @@ def mount(app: FastAPI, state, import_file) -> None:
     pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="spotify-import")
     job: dict | None = None
     pending: dict | None = None
-    defaults = {
-        "spotify_configured": bool(os.getenv("MIXR_SPOTIFY_CLIENT_ID", "").strip()),
-        "jamendo_configured": bool(os.getenv("MIXR_JAMENDO_CLIENT_ID", "").strip()),
-    }
+    spotify_configured = bool(os.getenv("MIXR_SPOTIFY_CLIENT_ID", "").strip())
+    jamendo_id = os.getenv("MIXR_JAMENDO_CLIENT_ID", "").strip() or DEFAULT_JAMENDO_CLIENT_ID
 
     def snapshot() -> dict:
-        return {"job": {**job, "items": list(job["items"])} if job else None, **defaults}
+        return {"job": {**job, "items": list(job["items"])} if job else None, "spotify_configured": spotify_configured}
 
     def update(**fields) -> None:
         with lock:
@@ -112,7 +111,7 @@ def mount(app: FastAPI, state, import_file) -> None:
         finally:
             path.unlink(missing_ok=True)
 
-    def run_import(pid: str, jamendo_id: str, auth: dict | None = None, code: str = "") -> None:
+    def run_import(pid: str, auth: dict | None = None, code: str = "") -> None:
         try:
             if auth is None:
                 name, tracks, truncated = sources.spotify_public_playlist(pid)
@@ -148,8 +147,6 @@ def mount(app: FastAPI, state, import_file) -> None:
                             result.update(status="library", track_id=matches[0])
                         elif len(matches) > 1:
                             result["reason"] = "Multiple matching files in your library."
-                        elif not jamendo_id:
-                            result["reason"] = "No local match. Jamendo downloads weren't enabled."
                         elif catalog_error:
                             result["reason"] = "Jamendo search stopped after a service error."
                         else:
@@ -199,9 +196,6 @@ def mount(app: FastAPI, state, import_file) -> None:
         if not pid:
             raise HTTPException(400, "Paste a Spotify playlist link from open.spotify.com.")
         wants_sign_in = body.get("spotify_sign_in", bool(body.get("spotify_client_id"))) is True
-        jamendo_id = str(body.get("jamendo_client_id") or os.getenv("MIXR_JAMENDO_CLIENT_ID", "")).strip()
-        if jamendo_id and not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", jamendo_id):
-            raise HTTPException(400, "Enter a valid Jamendo client ID or leave it blank.")
         playlist_url = f"https://open.spotify.com/playlist/{pid}"
         if not wants_sign_in:
             with lock:
@@ -210,7 +204,7 @@ def mount(app: FastAPI, state, import_file) -> None:
                     raise HTTPException(409, "A playlist import is already running.")
                 pending = None
                 job = {"status": "running", "spotify_url": playlist_url, "public": True, "items": [], "total": 0}
-                pool.submit(run_import, pid, jamendo_id)
+                pool.submit(run_import, pid)
                 return snapshot()
 
         client_id = str(body.get("spotify_client_id") or os.getenv("MIXR_SPOTIFY_CLIENT_ID", "")).strip()
@@ -230,7 +224,7 @@ def mount(app: FastAPI, state, import_file) -> None:
             if job and job["status"] == "running":
                 raise HTTPException(409, "A playlist import is already running.")
             pending = {"csrf": csrf, "verifier": verifier, "expires": time.monotonic() + 600,
-                       "playlist_id": pid, "client_id": client_id, "jamendo_id": jamendo_id, "redirect_uri": redirect_uri}
+                       "playlist_id": pid, "client_id": client_id, "redirect_uri": redirect_uri}
             job = {"status": "authorizing", "authorize_url": authorize_url, "spotify_url": playlist_url,
                    "items": [], "total": 0}
             return snapshot()
@@ -261,5 +255,5 @@ def mount(app: FastAPI, state, import_file) -> None:
                 job.update(status="failed", authorize_url=None, error="Spotify sign-in was declined. Start again to give MIXR playlist access.")
                 return HTMLResponse("<h1>Spotify sign-in declined</h1><p>Return to MIXR AI.</p>", headers=HEADERS)
             job.update(status="running", authorize_url=None)
-            pool.submit(run_import, auth["playlist_id"], auth["jamendo_id"], auth, code)
+            pool.submit(run_import, auth["playlist_id"], auth, code)
         return HTMLResponse("<h1>Import started</h1><p>You can close this tab and return to MIXR AI.</p>", headers=HEADERS)

@@ -10,7 +10,6 @@ export function SpotifyImport({ onClose, onView }: { onClose: () => void; onView
   const [url, setUrl] = useState('');
   const [spotifySignIn, setSpotifySignIn] = useState(false);
   const [spotifyClient, setSpotifyClient] = useState('');
-  const [jamendoClient, setJamendoClient] = useState('');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const job = state?.job;
@@ -70,10 +69,9 @@ export function SpotifyImport({ onClose, onView }: { onClose: () => void; onView
           e.preventDefault();
           void change(() => api.startSpotifyImport({
             url, spotify_sign_in: spotifySignIn, spotify_client_id: spotifySignIn ? spotifyClient.trim() : undefined,
-            jamendo_client_id: jamendoClient.trim(),
           }));
         }}>
-          <p className="text-ink-300">Paste any public Spotify playlist link. No Spotify sign-in or client ID is needed. MIXR uses matching files in your library and can check Jamendo for downloadable recordings. Spotify audio is never downloaded.</p>
+          <p className="text-ink-300">Paste any public Spotify playlist link. No sign-in or client ID is needed. MIXR uses matching files in your library and automatically checks Jamendo for downloadable recordings. Spotify audio is never downloaded.</p>
           <label className="flex flex-col gap-1">
             <span className="font-semibold">Spotify playlist URL</span>
             <input className="input w-full" type="url" required maxLength={2048} placeholder="https://open.spotify.com/playlist/…" value={url} onChange={(e) => setUrl(e.target.value)} />
@@ -89,11 +87,6 @@ export function SpotifyImport({ onClose, onView }: { onClose: () => void; onView
               <code className="select-all break-all text-deckB">http://127.0.0.1/api/playlists/spotify/callback</code>
               <span className="text-ink-300">Spotify requires Premium for the owner of a development-mode app.</span>
               <input className="input" required maxLength={32} spellCheck={false} value={spotifyClient} onChange={(e) => setSpotifyClient(e.target.value)} />
-            </label>}
-            {!state.jamendo_configured && <label className="flex flex-col gap-1">
-              <span className="font-semibold">Jamendo client ID <span className="font-normal text-ink-400">(optional)</span></span>
-              <span className="text-ink-300">Get a client ID from the <a className={setupLink} href="https://devportal.jamendo.com" target="_blank" rel="noreferrer">Jamendo Developer Portal</a> to check for free downloads. Leave it blank to match local files only.</span>
-              <input className="input" maxLength={128} spellCheck={false} value={jamendoClient} onChange={(e) => setJamendoClient(e.target.value)} />
             </label>}
           </div>
           <div className="flex justify-end">
