@@ -22,6 +22,7 @@ ROUTE = "/api/playlists/spotify"
 FIRST = sources.Recording("Zebra", "First Artist", "First Album", 4)
 SECOND = sources.Recording("Adder", "Second Artist", "Second Album", 4)
 UNLICENSED = sources.Recording("No Remix", "Example Artist", "Example Album", 4)
+SONG_ID = "a" * 22
 
 
 def jamendo_item(track: sources.Recording, track_id=123, **fields):
@@ -49,6 +50,17 @@ def test_jamendo_does_not_choose_unlicensed_or_different_recordings(monkeypatch,
     assert sources.jamendo_match(FIRST, "test") is None
 
 
+def test_jamendo_requires_the_album_for_public_tracks(monkeypatch):
+    from dataclasses import replace
+
+    track = replace(FIRST, album="", spotify_id=SONG_ID)
+    monkeypatch.setattr(sources, "_json", lambda *_: mock_catalog([jamendo_item(FIRST)]))
+    monkeypatch.setattr(sources, "_spotify_public_album", lambda _: "Different Album")
+    assert sources.jamendo_match(track, "test") is None
+    monkeypatch.setattr(sources, "_spotify_public_album", lambda _: FIRST.album)
+    assert sources.jamendo_match(track, "test").recording == FIRST
+
+
 def api_client(tmp_path, monkeypatch):
     monkeypatch.setenv("MIXR_WATCH_MUSIC", "0")
     monkeypatch.setenv("MIXR_MUSIC", str(tmp_path / "Music"))
@@ -69,6 +81,10 @@ def start(client):
 def complete_import(client, params):
     callback = client.get(ROUTE + "/callback", params={"state": params["state"][0], "code": "sample-code"})
     assert callback.status_code == 200
+    return wait_for_import(client)
+
+
+def wait_for_import(client):
     deadline = time.monotonic() + 5
     while time.monotonic() < deadline:
         status = client.get(ROUTE).json()["job"]
@@ -77,6 +93,36 @@ def complete_import(client, params):
             return status
         time.sleep(0.02)
     raise AssertionError("playlist import did not finish")
+
+
+def test_public_playlist_import_needs_no_client_or_sign_in(tmp_path, monkeypatch):
+    client = api_client(tmp_path, monkeypatch)
+    wav = tmp_path / "local.wav"
+    sf.write(wav, np.zeros(176400), 44100)
+    local = client.post("/api/tracks", files={"files": ("local.wav", wav.read_bytes())}).json()[0]
+    client.patch(f"/api/tracks/{local['id']}", json={"title": FIRST.title, "artist": FIRST.artist})
+    item = {"uri": f"spotify:track:{SONG_ID}", "title": FIRST.title, "subtitle": FIRST.artist, "duration": 4000}
+    playlist = {"uri": f"spotify:playlist:{PLAYLIST_ID}", "title": "Public Curator's Playlist",
+                "trackList": [item, {"uri": "spotify:episode:xyz"}, *[item] * 98]}
+    data = {"props": {"pageProps": {"state": {"data": {"entity": playlist}}}}}
+    html = f'<script id="__NEXT_DATA__" type="application/json">{json.dumps(data)}</script>'.encode()
+
+    class Opener:
+        def open(self, request, **_):
+            assert request.full_url == f"https://open.spotify.com/embed/playlist/{PLAYLIST_ID}"
+            assert not request.has_header("Authorization")
+            return io.BytesIO(html)
+
+    monkeypatch.setattr(sources, "build_opener", lambda *_: Opener())
+    response = client.post(ROUTE, json={"url": URL})
+    assert response.status_code == 200
+    assert response.json()["job"]["status"] == "running"
+    job = wait_for_import(client)
+    assert job["public"] is True and job["truncated"] is True and job["total"] == 100
+    assert [item["status"] for item in job["items"][:3]] == ["library", "skipped", "repeated"]
+    playlists = client.get("/api/playlists").json()
+    assert playlists[0]["name"] == playlist["title"]
+    assert playlists[0]["track_ids"] == [local["id"]]
 
 
 def test_import_uses_local_and_downloaded_audio_and_keeps_order_on_retry(tmp_path, monkeypatch):
@@ -155,7 +201,7 @@ def test_validation_and_declined_oauth(tmp_path, monkeypatch):
     client = api_client(tmp_path, monkeypatch)
     assert client.get(ROUTE, headers={"origin": "https://unrelated.example"}).status_code == 403
     assert client.post(ROUTE, json={"url": "https://open.spotify.com@unrelated.example/playlist/" + PLAYLIST_ID}).status_code == 400
-    assert client.post(ROUTE, json={"url": URL}).status_code == 400
+    assert client.post(ROUTE, json={"url": URL, "spotify_sign_in": True}).status_code == 400
     params = start(client)
     assert client.get(ROUTE + "/callback", params={"state": "wrong", "code": "sample-code"}).status_code == 400
     assert client.get(ROUTE).json()["job"]["status"] == "authorizing"

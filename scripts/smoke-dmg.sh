@@ -28,7 +28,7 @@ mounted=false
 codesign --verify --deep --strict "$app"
 macho_arch="$arch"
 if [[ "$arch" == x64 ]]; then macho_arch=x86_64; fi
-lipo -verify_arch "$macho_arch" "$app/Contents/MacOS/MIXR AI"
-lipo -verify_arch "$macho_arch" "$app/Contents/Resources/backend/mixr-backend"
+lipo "$app/Contents/MacOS/MIXR AI" -verify_arch "$macho_arch"
+lipo "$app/Contents/Resources/backend/mixr-backend" -verify_arch "$macho_arch"
 afconvert -f m4af -d aac "$root/website/app/demo/afterglow_drive.mp3" "$work/Smoke.m4a"
 MIXR_MUSIC="$work/Music" node "$root/scripts/smoke-desktop.cjs" "$app/Contents/MacOS/MIXR AI" "$work/Smoke.m4a"

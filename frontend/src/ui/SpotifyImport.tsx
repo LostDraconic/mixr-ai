@@ -8,6 +8,7 @@ export function SpotifyImport({ onClose, onView }: { onClose: () => void; onView
   const dialog = useRef<HTMLDialogElement>(null);
   const [state, setState] = useState<SpotifyImportState>();
   const [url, setUrl] = useState('');
+  const [spotifySignIn, setSpotifySignIn] = useState(false);
   const [spotifyClient, setSpotifyClient] = useState('');
   const [jamendoClient, setJamendoClient] = useState('');
   const [saving, setSaving] = useState(false);
@@ -67,15 +68,22 @@ export function SpotifyImport({ onClose, onView }: { onClose: () => void; onView
         {!state && !error && <p role="status" className="text-ink-300">Loading importer…</p>}
         {state && !job && <form className="space-y-3" onSubmit={(e) => {
           e.preventDefault();
-          void change(() => api.startSpotifyImport({ url, spotify_client_id: spotifyClient.trim(), jamendo_client_id: jamendoClient.trim() }));
+          void change(() => api.startSpotifyImport({
+            url, spotify_sign_in: spotifySignIn, spotify_client_id: spotifySignIn ? spotifyClient.trim() : undefined,
+            jamendo_client_id: jamendoClient.trim(),
+          }));
         }}>
-          <p className="text-ink-300">MIXR reads the track list from a playlist you own or collaborate on. It uses matching files in your library, then searches Jamendo by song and artist for recordings it can download and remix. Spotify audio is never downloaded.</p>
+          <p className="text-ink-300">Paste any public Spotify playlist link. No Spotify sign-in or client ID is needed. MIXR uses matching files in your library and can check Jamendo for downloadable recordings. Spotify audio is never downloaded.</p>
           <label className="flex flex-col gap-1">
             <span className="font-semibold">Spotify playlist URL</span>
             <input className="input w-full" type="url" required maxLength={2048} placeholder="https://open.spotify.com/playlist/…" value={url} onChange={(e) => setUrl(e.target.value)} />
           </label>
-          {(!state.spotify_configured || !state.jamendo_configured) && <div className="space-y-3 rounded-md border border-ink-700 p-3">
-            {!state.spotify_configured && <label className="flex flex-col gap-1">
+          <div className="space-y-3 rounded-md border border-ink-700 p-3">
+            <label className="flex items-center gap-2">
+              <input type="checkbox" checked={spotifySignIn} onChange={(e) => setSpotifySignIn(e.target.checked)} />
+              Sign in for a playlist I own or collaborate on
+            </label>
+            {spotifySignIn && !state.spotify_configured && <label className="flex flex-col gap-1">
               <span className="font-semibold">Spotify client ID</span>
               <span className="text-ink-300">Create a Web API app in the <a className={setupLink} href="https://developer.spotify.com/dashboard" target="_blank" rel="noreferrer">Spotify Developer Dashboard</a> and register this redirect URI:</span>
               <code className="select-all break-all text-deckB">http://127.0.0.1/api/playlists/spotify/callback</code>
@@ -87,9 +95,9 @@ export function SpotifyImport({ onClose, onView }: { onClose: () => void; onView
               <span className="text-ink-300">Get a client ID from the <a className={setupLink} href="https://devportal.jamendo.com" target="_blank" rel="noreferrer">Jamendo Developer Portal</a> to check for free downloads. Leave it blank to match local files only.</span>
               <input className="input" maxLength={128} spellCheck={false} value={jamendoClient} onChange={(e) => setJamendoClient(e.target.value)} />
             </label>}
-          </div>}
+          </div>
           <div className="flex justify-end">
-            <button type="submit" disabled={saving} className="btn btn-on-b">{saving ? 'Preparing…' : 'Continue to Spotify'}</button>
+            <button type="submit" disabled={saving} className="btn btn-on-b">{saving ? 'Preparing…' : spotifySignIn ? 'Continue to Spotify' : 'Import playlist'}</button>
           </div>
         </form>}
         {job?.status === 'authorizing' && <div className="space-y-3">
@@ -113,7 +121,9 @@ export function SpotifyImport({ onClose, onView }: { onClose: () => void; onView
           </div>}
           {job.status === 'failed' && <p role="alert" className="text-hot">{job.error}</p>}
           {job.warning && <p role="status" className="text-amber">{job.warning}</p>}
-          {job.truncated && <p className="text-amber">Only the first {job.total} items of this playlist were checked.</p>}
+          {job.truncated && <p className="text-amber">{job.public
+            ? `Checked ${job.total} items. Spotify's public view shows at most ${job.total}, so longer playlists may have more.`
+            : `Only the first ${job.total} items of this playlist were checked.`}</p>}
           {job.status === 'complete' && <div role="status" className="space-y-1">
             <p className="font-semibold">{downloaded} downloaded · {reused} from your library · {skipped} skipped{repeated > 0 && ` · ${repeated} repeated`}</p>
             {!job.playlist_id && <p className="text-ink-300">{job.total ? 'No playable tracks were found, so no playlist was created. Add audio files to your library and try again.' : 'This Spotify playlist is empty.'}</p>}

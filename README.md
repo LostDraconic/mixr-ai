@@ -45,9 +45,10 @@ Both desktop builds use MIXR's built-in DSP stem separation and open a native **
 
 ## Import a Spotify playlist
 
-In the desktop **Library**, choose **Import Spotify playlist**, paste a playlist link, and follow the Spotify
-sign-in prompt. The playlist must belong to you or list you as a collaborator. On first use, enter a Spotify
-Web API client ID and register the loopback redirect URI shown in the dialog. Spotify requires Premium to own
+In the desktop **Library**, choose **Import Spotify playlist** and paste any public Spotify playlist link.
+Public links need no Spotify sign-in or client ID. Spotify's public view exposes up to 100 items.
+To import a playlist you own or collaborate on through Spotify sign-in, turn on that option in the dialog,
+enter a Spotify Web API client ID and register the loopback redirect URI shown. Spotify requires Premium to own
 a development-mode app.
 
 MIXR matches tracks against your local library. Add a free Jamendo developer client ID to also download matching

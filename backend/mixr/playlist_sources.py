@@ -5,7 +5,8 @@ import json
 import re
 import time
 import unicodedata
-from dataclasses import dataclass
+from base64 import b64decode
+from dataclasses import dataclass, replace
 from http.client import HTTPException as NetworkError
 from pathlib import Path
 from urllib.error import HTTPError, URLError
@@ -17,6 +18,7 @@ import mutagen
 MAX_ITEMS = 200
 MAX_AUDIO_BYTES = 50 * 1024 * 1024
 PAGE_SIZE = 50
+PUBLIC_ITEMS = 100
 
 
 class SourceError(Exception):
@@ -79,6 +81,7 @@ class Recording:
     artist: str
     album: str
     seconds: float
+    spotify_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -118,14 +121,69 @@ def spotify_playlist(pid: str, token: str) -> tuple[str, list[Recording | None],
     return title, recordings, True
 
 
+def _spotify_page_data(path: str, script_id: str, *, encoded: bool = False) -> dict:
+    """Read only the metadata included in an ordinary, signed-out Spotify page."""
+    try:
+        request = Request(f"https://open.spotify.com/{path}", headers={"Accept": "text/html"})
+        with build_opener(NoRedirect()).open(request, timeout=12) as response:
+            limit = 2 * 1024 * 1024
+            html = response.read(limit + 1)
+        if len(html) <= limit:
+            pattern = rb'<script\b[^>]*\sid="' + script_id.encode() + rb'"[^>]*>(.*?)</script>'
+            match = re.search(pattern, html, re.DOTALL)
+            if match:
+                payload = b64decode(match[1], validate=True) if encoded else match[1]
+                data = json.loads(payload)
+                if isinstance(data, dict):
+                    return data
+    except HTTPError as err:
+        err.close()
+        if err.code == 429:
+            raise SourceError("Spotify is limiting requests. Try again later.") from None
+    except (OSError, NetworkError, ValueError):
+        pass
+    raise SourceError("Couldn't read Spotify's public page. Check that the playlist opens without signing in.") from None
+
+
+def spotify_public_playlist(pid: str) -> tuple[str, list[Recording | None], bool]:
+    data = _spotify_page_data(f"embed/playlist/{pid}", "__NEXT_DATA__")
+    try:
+        playlist = data["props"]["pageProps"]["state"]["data"]["entity"]
+        name, items = playlist["title"], playlist["trackList"]
+        if playlist["uri"] != f"spotify:playlist:{pid}" or not isinstance(items, list) or not isinstance(name, str):
+            raise ValueError("unexpected playlist data")
+    except (KeyError, TypeError, ValueError):
+        raise SourceError("Spotify didn't expose tracks for this public link. Check that it's a public playlist.") from None
+
+    recordings: list[Recording | None] = []
+    for item in items[:PUBLIC_ITEMS]:
+        recording = None
+        if isinstance(item, dict):
+            song = re.fullmatch(r"spotify:track:([A-Za-z0-9]{22})", str(item.get("uri", "")))
+            title, artist, duration = item.get("title"), item.get("subtitle"), item.get("duration")
+            if song and isinstance(title, str) and title and isinstance(artist, str) and artist and type(duration) in (int, float) and duration > 0:
+                recording = Recording(title, artist, "", duration / 1000, song.group(1))
+        recordings.append(recording)
+    # The public embed doesn't say whether there are more tracks when it hits its cap.
+    return name, recordings, len(items) >= PUBLIC_ITEMS
+
+
+def _spotify_public_album(track_id: str) -> str:
+    try:
+        data = _spotify_page_data(f"track/{track_id}", "initialState", encoded=True)
+        album = data["entities"]["items"][f"spotify:track:{track_id}"]["albumOfTrack"]["name"]
+        return album if isinstance(album, str) else ""
+    except (SourceError, KeyError, TypeError):
+        return ""
+
+
 def normalized(text: str) -> str:
     return " ".join(unicodedata.normalize("NFC", text).casefold().split())
 
 
-def same_recording(a: Recording, b: Recording) -> bool:
-    return bool(a.album and b.album and
-                normalized(a.title) == normalized(b.title) and normalized(a.artist) == normalized(b.artist) and
-                normalized(a.album) == normalized(b.album) and abs(a.seconds - b.seconds) <= 2)
+def matching_track(a: Recording, b: Recording) -> bool:
+    return (normalized(a.title) == normalized(b.title) and normalized(a.artist) == normalized(b.artist)
+            and abs(a.seconds - b.seconds) <= 2)
 
 
 def _jamendo_audio_url(url: str, track_id: str) -> bool:
@@ -135,7 +193,7 @@ def _jamendo_audio_url(url: str, track_id: str) -> bool:
 
 
 def jamendo_match(track: Recording, client_id: str) -> Download | None:
-    if not track.album:
+    if not track.album and not track.spotify_id:
         return None
     query = urlencode({"client_id": client_id, "name": track.title, "artist_name": track.artist,
                        "type": "single albumtrack", "audiodlformat": "mp32", "limit": 20, "format": "json", "fullcount": "true"})
@@ -152,8 +210,16 @@ def jamendo_match(track: Recording, client_id: str) -> Download | None:
         if type(length) not in (int, float):
             continue
         recording = Recording(item.get("name") or "", item.get("artist_name") or "", item.get("album_name") or "", length)
-        if same_recording(track, recording):
+        if matching_track(track, recording) and recording.album:
             matches.append((recording, item))
+    if not matches:
+        return None
+    if not track.album and track.spotify_id:
+        # An embed has no album. Verify only plausible downloads against the public song page.
+        track = replace(track, album=_spotify_public_album(track.spotify_id))
+    if not track.album:
+        return None
+    matches = [(recording, item) for recording, item in matches if normalized(recording.album) == normalized(track.album)]
     if len(matches) != 1:
         return None
     recording, match = matches[0]
