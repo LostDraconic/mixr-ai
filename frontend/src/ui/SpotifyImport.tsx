@@ -1,42 +1,21 @@
 import { useEffect, useRef, useState } from 'react';
 import { api, type SpotifyImportState } from '../api';
+import { useSpotifyImportStatus } from '../app/spotifyImport';
 import { refreshLibrary } from '../app/sync';
 
 const itemLabels = { library: 'From your library', downloaded: 'Downloaded', skipped: 'Skipped', repeated: 'Repeated' };
 
 export function SpotifyImport({ onClose, onView }: { onClose: () => void; onView: (id: number) => void }) {
   const dialog = useRef<HTMLDialogElement>(null);
-  const [state, setState] = useState<SpotifyImportState>();
+  const { state, setState, pollError } = useSpotifyImportStatus(api.spotifyImport);
   const [url, setUrl] = useState('');
   const [spotifySignIn, setSpotifySignIn] = useState(false);
   const [spotifyClient, setSpotifyClient] = useState('');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const job = state?.job;
-  const active = job?.status === 'authorizing' || job?.status === 'running';
 
   useEffect(() => { dialog.current?.showModal(); }, []);
-  useEffect(() => {
-    if (state && !active) return;
-    let disposed = false;
-    let timer: number | undefined;
-    const check = async () => {
-      try {
-        const next = await api.spotifyImport();
-        if (disposed) return;
-        setState(next);
-        setError('');
-        if (next.job?.status === 'complete') void refreshLibrary();
-        if (next.job?.status !== 'authorizing' && next.job?.status !== 'running') return;
-      } catch (e) {
-        if (disposed) return;
-        setError((e as Error).message);
-      }
-      timer = window.setTimeout(check, 1500);
-    };
-    void check();
-    return () => { disposed = true; window.clearTimeout(timer); };
-  }, [active, !!state]);
 
   const change = async (request: () => Promise<SpotifyImportState>) => {
     setSaving(true);
@@ -63,8 +42,8 @@ export function SpotifyImport({ onClose, onView }: { onClose: () => void; onView
         <button type="button" className="btn" onClick={() => dialog.current?.close()}>Close</button>
       </div>
       <div className="space-y-3 px-4 py-3 text-xs">
-        {error && <p role="alert" className="text-hot">{error}</p>}
-        {!state && !error && <p role="status" className="text-ink-300">Loading importer…</p>}
+        {(error || pollError) && <p role="alert" className="text-hot">{error || pollError}</p>}
+        {!state && !pollError && <p role="status" className="text-ink-300">Loading importer…</p>}
         {state && !job && <form className="space-y-3" onSubmit={(e) => {
           e.preventDefault();
           void change(() => api.startSpotifyImport({
@@ -115,7 +94,7 @@ export function SpotifyImport({ onClose, onView }: { onClose: () => void; onView
           {job.status === 'failed' && <p role="alert" className="text-hot">{job.error}</p>}
           {job.warning && <p role="status" className="text-amber">{job.warning}</p>}
           {job.truncated && <p className="text-amber">{job.public
-            ? `Checked ${job.total} items. Spotify's public view shows at most ${job.total}, so longer playlists may have more.`
+            ? `Spotify only returned ${job.total} items from this public link. The playlist may contain more.`
             : `Only the first ${job.total} items of this playlist were checked.`}</p>}
           {job.status === 'complete' && <div role="status" className="space-y-1">
             <p className="font-semibold">{downloaded} downloaded · {reused} from your library · {skipped} skipped{repeated > 0 && ` · ${repeated} repeated`}</p>

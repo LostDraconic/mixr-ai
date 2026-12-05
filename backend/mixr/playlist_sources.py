@@ -1,8 +1,10 @@
-"""Read Spotify playlist metadata and find separately licensed Jamendo recordings."""
+"""Read Spotify song and playlist metadata and find separately licensed Jamendo recordings."""
 from __future__ import annotations
 
 import json
+import logging
 import re
+import ssl
 import time
 import unicodedata
 from base64 import b64decode
@@ -11,10 +13,12 @@ from http.client import HTTPException as NetworkError
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode, urlsplit
-from urllib.request import HTTPRedirectHandler, Request, build_opener
+from urllib.request import HTTPRedirectHandler, HTTPSHandler, Request, build_opener
 
+import certifi
 import mutagen
 
+log = logging.getLogger("mixr.playlist_sources")
 MAX_ITEMS = 200
 MAX_AUDIO_BYTES = 50 * 1024 * 1024
 PAGE_SIZE = 50
@@ -30,20 +34,27 @@ class NoRedirect(HTTPRedirectHandler):
         return None  # credentials and downloads stay on the explicitly selected hosts
 
 
-def spotify_playlist_id(url: str) -> str | None:
+def _provider_opener():
+    # The frozen desktop backend cannot assume that a system OpenSSL CA file exists.
+    context = ssl.create_default_context()
+    context.load_verify_locations(cafile=certifi.where())
+    return build_opener(NoRedirect(), HTTPSHandler(context=context))
+
+
+def spotify_link_id(url: str, kind: str) -> str | None:
     try:
         parsed = urlsplit(url.strip())
     except ValueError:
         return None
     if parsed.scheme != "https" or parsed.netloc.lower() != "open.spotify.com":
         return None
-    match = re.fullmatch(r"/(?:intl-[a-zA-Z-]+/)?playlist/([A-Za-z0-9]{22})/?", parsed.path)
-    return match.group(1) if match else None
+    match = re.fullmatch(r"/(?:intl-[a-zA-Z-]+/)?(playlist|track)/([A-Za-z0-9]{22})/?", parsed.path)
+    return match[2] if match and match[1] == kind else None
 
 
 def _json(request: Request, provider: str) -> dict:
     try:
-        with build_opener(NoRedirect()).open(request, timeout=12) as response:
+        with _provider_opener().open(request, timeout=12) as response:
             size = 2 * 1024 * 1024
             data = response.read(size + 1)
             if len(data) <= size:
@@ -125,7 +136,7 @@ def _spotify_page_data(path: str, script_id: str, *, encoded: bool = False) -> d
     """Read only the metadata included in an ordinary, signed-out Spotify page."""
     try:
         request = Request(f"https://open.spotify.com/{path}", headers={"Accept": "text/html"})
-        with build_opener(NoRedirect()).open(request, timeout=12) as response:
+        with _provider_opener().open(request, timeout=12) as response:
             limit = 2 * 1024 * 1024
             html = response.read(limit + 1)
         if len(html) <= limit:
@@ -140,12 +151,28 @@ def _spotify_page_data(path: str, script_id: str, *, encoded: bool = False) -> d
         err.close()
         if err.code == 429:
             raise SourceError("Spotify is limiting requests. Try again later.") from None
-    except (OSError, NetworkError, ValueError):
+        raise SourceError(f"Spotify returned HTTP {err.code} for this public page.") from None
+    except (OSError, NetworkError) as err:
+        if isinstance(getattr(err, "reason", err), ssl.SSLCertVerificationError):
+            raise SourceError("MIXR couldn't verify Spotify's HTTPS certificate.") from None
+        raise SourceError("MIXR couldn't connect to Spotify.") from None
+    except ValueError:
         pass
-    raise SourceError("Couldn't read Spotify's public page. Check that the playlist opens without signing in.") from None
+    raise SourceError("Spotify didn't include readable music details on this page.") from None
 
 
 def spotify_public_playlist(pid: str) -> tuple[str, list[Recording | None], bool]:
+    try:
+        return _spotify_embed_playlist(pid)
+    except SourceError as error:
+        log.info("Spotify embed unavailable; trying the standard playlist page: %s", error)
+    try:
+        return _spotify_web_playlist(pid)
+    except SourceError as error:
+        raise SourceError(f"Couldn't read the public playlist. {error}") from None
+
+
+def _spotify_embed_playlist(pid: str) -> tuple[str, list[Recording | None], bool]:
     data = _spotify_page_data(f"embed/playlist/{pid}", "__NEXT_DATA__")
     try:
         playlist = data["props"]["pageProps"]["state"]["data"]["entity"]
@@ -168,10 +195,61 @@ def spotify_public_playlist(pid: str) -> tuple[str, list[Recording | None], bool
     return name, recordings, len(items) >= PUBLIC_ITEMS
 
 
+def _spotify_web_playlist(pid: str) -> tuple[str, list[Recording | None], bool]:
+    data = _spotify_page_data(f"playlist/{pid}", "initialState", encoded=True)
+    try:
+        playlist = data["entities"]["items"][f"spotify:playlist:{pid}"]
+        name = playlist["name"]
+        content = playlist["content"]
+        items, total = content["items"], content["totalCount"]
+        if not isinstance(name, str) or not isinstance(items, list) or type(total) is not int or (not items and total):
+            raise ValueError("unexpected playlist metadata")
+    except (KeyError, TypeError, ValueError):
+        raise SourceError("Spotify didn't expose the track list on its standard public page.") from None
+
+    recordings: list[Recording | None] = []
+    for item in items[:PUBLIC_ITEMS]:
+        try:
+            track = item["itemV3"]["data"]
+            spotify_id = re.fullmatch(r"spotify:track:([A-Za-z0-9]{22})", track["uri"])[1]
+            identity = track["identityTrait"]
+            title = identity["name"]
+            artists = ", ".join(entry["name"] for entry in identity["contributors"]["items"])
+            album = (identity.get("contentHierarchyParent") or {}).get("identityTrait", {}).get("name", "")
+            seconds = track["consumptionExperienceTrait"]["duration"]["seconds"]
+            if not isinstance(title, str) or not title or not artists or type(seconds) not in (int, float) or seconds <= 0:
+                raise ValueError("unexpected song metadata")
+            recordings.append(Recording(title, artists, album if isinstance(album, str) else "", seconds, spotify_id))
+        except (KeyError, AttributeError, TypeError, ValueError):
+            recordings.append(None)
+    return name, recordings, total > len(recordings)
+
+
+def _spotify_track_page(track_id: str) -> dict:
+    data = _spotify_page_data(f"track/{track_id}", "initialState", encoded=True)
+    return data["entities"]["items"][f"spotify:track:{track_id}"]
+
+
+def spotify_public_track(track_id: str) -> Recording:
+    try:
+        track = _spotify_track_page(track_id)
+        title = track["name"]
+        album = track["albumOfTrack"]["name"]
+        duration = track["duration"]["totalMilliseconds"]
+        artists = [entry["profile"]["name"] for section in ("firstArtist", "otherArtists")
+                   for entry in (track.get(section) or {}).get("items", [])]
+        if (not isinstance(title, str) or not title or not isinstance(album, str)
+                or not artists or not all(isinstance(name, str) and name.strip() for name in artists)
+                or type(duration) not in (int, float) or duration <= 0):
+            raise ValueError("unexpected track metadata")
+    except (KeyError, AttributeError, TypeError, ValueError):
+        raise SourceError("Couldn't read this Spotify song. Check that the song link opens without signing in.") from None
+    return Recording(title, ", ".join(name.strip() for name in artists), album, duration / 1000, track_id)
+
+
 def _spotify_public_album(track_id: str) -> str:
     try:
-        data = _spotify_page_data(f"track/{track_id}", "initialState", encoded=True)
-        album = data["entities"]["items"][f"spotify:track:{track_id}"]["albumOfTrack"]["name"]
+        album = _spotify_track_page(track_id)["albumOfTrack"]["name"]
         return album if isinstance(album, str) else ""
     except (SourceError, KeyError, TypeError):
         return ""
@@ -239,7 +317,7 @@ def download_mp3(candidate: Download, path: Path) -> None:
     try:
         deadline = time.monotonic() + 60
         size = 0
-        with build_opener(NoRedirect()).open(candidate.audio_url, timeout=12) as response, path.open("wb") as output:
+        with _provider_opener().open(candidate.audio_url, timeout=12) as response, path.open("wb") as output:
             while chunk := response.read(64 * 1024):
                 size += len(chunk)
                 if size > MAX_AUDIO_BYTES or time.monotonic() > deadline:
