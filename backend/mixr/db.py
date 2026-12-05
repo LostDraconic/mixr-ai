@@ -32,6 +32,8 @@ CREATE TABLE IF NOT EXISTS tracks (
 CREATE TABLE IF NOT EXISTS playlists (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, created REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS playlist_tracks (playlist_id INTEGER NOT NULL, track_id INTEGER NOT NULL, pos INTEGER NOT NULL,
   PRIMARY KEY (playlist_id, pos), FOREIGN KEY (playlist_id) REFERENCES playlists(id) ON DELETE CASCADE);
+CREATE TABLE IF NOT EXISTS spotify_imports (spotify_id TEXT PRIMARY KEY, playlist_id INTEGER NOT NULL
+  REFERENCES playlists(id) ON DELETE CASCADE);
 CREATE TABLE IF NOT EXISTS files (path TEXT PRIMARY KEY, sha1 TEXT NOT NULL, size INTEGER, mtime REAL);
 CREATE INDEX IF NOT EXISTS files_sha1 ON files (sha1);
 CREATE TABLE IF NOT EXISTS lyrics (track_id INTEGER PRIMARY KEY, status TEXT NOT NULL, progress REAL NOT NULL DEFAULT 0, error TEXT, data TEXT, updated REAL NOT NULL);
@@ -39,7 +41,7 @@ CREATE TABLE IF NOT EXISTS docs (id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT
 """
 
 TRACK_COLS = ["id", "sha1", "filename", "title", "artist", "album", "genre", "duration", "added", "status", "progress", "stage", "error",
-              "analysis_version", "stems_status", "stems_kind", "stems_progress", "rating", "cues"]
+              "analysis_version", "stems_status", "stems_kind", "stems_progress", "rating", "cues", "source_url", "license_url"]
 
 
 class DB:
@@ -54,6 +56,10 @@ class DB:
         cols = {r[1] for r in self.conn.execute("PRAGMA table_info(playlists)")}
         if "folder" not in cols:  # playlists are folders in the music folder (relative path)
             self.conn.execute("ALTER TABLE playlists ADD COLUMN folder TEXT")
+        track_cols = {r[1] for r in self.conn.execute("PRAGMA table_info(tracks)")}
+        for col in ("source_url", "license_url"):
+            if col not in track_cols:
+                self.conn.execute(f"ALTER TABLE tracks ADD COLUMN {col} TEXT")
         self.conn.commit()
 
     def q(self, sql: str, args: tuple = ()) -> list[sqlite3.Row]:
@@ -77,8 +83,9 @@ class DB:
 
     def add_track(self, sha1: str, path: str, filename: str, meta: dict) -> int:
         return self.x(
-            "INSERT INTO tracks (sha1,path,filename,title,artist,album,genre,duration,added) VALUES (?,?,?,?,?,?,?,?,?)",
-            (sha1, path, filename, meta.get("title"), meta.get("artist"), meta.get("album"), meta.get("genre"), meta.get("duration"), time.time()),
+            "INSERT INTO tracks (sha1,path,filename,title,artist,album,genre,duration,added,source_url,license_url) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+            (sha1, path, filename, meta.get("title"), meta.get("artist"), meta.get("album"), meta.get("genre"), meta.get("duration"),
+             time.time(), meta.get("source_url"), meta.get("license_url")),
         )
 
     def update_track(self, tid: int, **fields: Any) -> None:

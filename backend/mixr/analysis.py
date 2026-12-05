@@ -595,10 +595,12 @@ def build_grid(beats: np.ndarray, first_db: int, meter: int) -> np.ndarray:
 def analyze_file(path: str, tag_genre: Optional[str] = None, progress: Optional[Callable[[float, str], None]] = None, vocal_stem_path: Optional[str] = None) -> dict:
     """Run the entire pipeline on one audio file. Returns a JSON-able analysis dict."""
     import librosa
+    from .audio_io import load_audio
+
     t0 = time.time()
     p = progress or (lambda f, s: None)
     p(0.03, "Decoding audio")
-    stereo_raw, native_sr = librosa.load(path, sr=None, mono=False)
+    stereo_raw, native_sr = load_audio(path)
     if stereo_raw.ndim == 1:
         stereo_raw = stereo_raw[None, :]
     peak_db = float(20 * np.log10(np.abs(stereo_raw).max() + 1e-9))

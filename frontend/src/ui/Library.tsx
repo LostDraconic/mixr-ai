@@ -7,6 +7,7 @@ import type { Track } from '../brain/types';
 import { useStore } from '../state/store';
 import { camelotColor } from './controls';
 import { LyricsEditor } from './LyricsEditor';
+import { SpotifyImport } from './SpotifyImport';
 
 type SortKey = 'added' | 'title' | 'artist' | 'bpm' | 'key' | 'energy' | 'compat' | 'duration';
 type GroupKey = 'none' | 'artist' | 'bpm' | 'key' | 'letter';
@@ -122,6 +123,7 @@ export function Library() {
   const [compatDeck, setCompatDeck] = useState<0 | 1>(0);
   const [fix, setFix] = useState<Track | null>(null);
   const [lyr, setLyr] = useState<Track | null>(null);
+  const [spotifyImport, setSpotifyImport] = useState(false);
   const [dragOver, setDragOver] = useState(false);
   const [busy, setBusy] = useState('');
   const [folder, setFolder] = useState('');
@@ -308,6 +310,12 @@ export function Library() {
               : <span className="italic">Unknown artist</span>}
             {t.album ? <span> · {t.album}</span> : null}
           </div>
+          {t.source_url && t.license_url && (
+            <div className="truncate text-[10px] text-ink-400" onClick={(e) => e.stopPropagation()} onDoubleClick={(e) => e.stopPropagation()}>
+              <a className="underline hover:text-white" href={t.source_url} target="_blank" rel="noreferrer">Jamendo</a>
+              {' · '}<a className="underline hover:text-white" href={t.license_url} target="_blank" rel="noreferrer">License</a>
+            </div>
+          )}
         </td>
         <td className="num px-2">{a?.bpm ? a.bpm.toFixed(1) : '—'}{a?.tempo_stable === false && <span className="ml-1 text-amber" title="variable tempo">~</span>}</td>
         <td className="num px-2 font-bold" style={{ color: camelotColor(a?.key?.camelot) }}>{a?.key?.camelot ?? '—'}</td>
@@ -329,8 +337,12 @@ export function Library() {
             <button className="btn !px-1.5 !py-0" title="Add to a playlist" onClick={(e) => { e.stopPropagation(); setMenuFor(picked.includes(t.id) ? picked : [t.id]); }}>＋</button>
             <button className="btn !px-1.5 !py-0" title="Edit title / artist, fix BPM / key / beat grid" onClick={() => setFix(t)}>✎</button>
             <button className="btn !px-1.5 !py-0" title="Lyrics (for wordplay): transcribe, view and correct" onClick={() => setLyr(t)}>♪</button>
-            {!WEB && <button className="btn !px-1.5 !py-0" title="Show this song's file in File Explorer" onClick={() => void api.reveal(t.id).catch((e) => useStore.getState().notify(String(e), 'error'))}>📂</button>}
-            <button className="btn !px-1.5 !py-0" title="Delete the song (its file goes to the Recycle Bin)" onClick={() => { if (confirm(WEB ? `Remove "${t.title}" from this browser's library?` : `Delete "${t.title}"?\n\nThe song leaves MIXR and its file goes to the Recycle Bin (you can restore it from there).`)) void api.del(t.id).then(refreshLibrary); }}>🗑</button>
+            {!WEB && <button className="btn !px-1.5 !py-0" title="Show this song's file on disk" onClick={() => void api.reveal(t.id).catch((e) => useStore.getState().notify(String(e), 'error'))}>📂</button>}
+            <button className="btn !px-1.5 !py-0" title="Remove song from the library" onClick={() => {
+              const message = WEB ? `Remove "${t.title}" from this browser's library?`
+                : `Delete "${t.title}"?\n\nThe song leaves MIXR and its file moves to the Trash or Recycle Bin.`;
+              if (confirm(message)) void api.del(t.id).then(refreshLibrary).catch((e) => useStore.getState().notify(String(e), 'error'));
+            }}>🗑</button>
           </div>
         </td>
       </tr>
@@ -349,7 +361,7 @@ export function Library() {
             <button className="btn btn-on-b" onClick={openFolder} title={folder}>📂 Open music folder</button>
             <div className="flex gap-1">
               <button className="btn flex-1" onClick={() => fileRef.current?.click()}>＋ Add songs</button>
-              <button className="btn" title="Check the music folder for songs you added or deleted in File Explorer" onClick={rescan}>⟳</button>
+              <button className="btn" title="Check the music folder for songs you added or deleted" onClick={rescan}>⟳</button>
             </div>
             <div className="truncate text-[9px] text-ink-400" title={folder}>{folder ? `${folder} · add or delete songs there; MIXR follows within seconds` : ''}</div>
           </div>
@@ -362,6 +374,7 @@ export function Library() {
         {tracks.some(attention) && navBtn({ kind: 'attention' }, 'Needs attention', tracks.filter(attention).length)}
         <div className="label mt-1 flex items-center px-1"><span className="flex-1">Playlists</span>
           <button className="px-1 text-ink-300 hover:text-white" title="New playlist" onClick={() => void newPl(picked)}>＋</button></div>
+        {!WEB && <button className="btn w-full" onClick={() => setSpotifyImport(true)}>Import Spotify playlist</button>}
         <div className="max-h-44 shrink-0 overflow-y-auto">
           {playlists.map((p) => (
             <div key={p.id} className={`group flex items-center rounded ${dropOn === `pl-${p.id}` ? 'bg-deckB/30 text-white ring-1 ring-deckB' : same({ kind: 'playlist', id: p.id }) ? 'bg-ink-700 text-white' : 'text-ink-300 hover:bg-ink-800'}`}
@@ -384,7 +397,7 @@ export function Library() {
         <div className="min-h-0 flex-1 overflow-y-auto">
           {shownArtists.map(([a, n]) => navBtn({ kind: 'artist', name: a }, a, n))}
         </div>
-        {!WEB && <div className="px-1 text-[9px] leading-tight text-ink-500">Playlists are folders in your music folder: make, fill or delete them here or in File Explorer.</div>}
+        {!WEB && <div className="px-1 text-[9px] leading-tight text-ink-500">Playlists are folders in your music folder: make, fill or delete them here or on disk.</div>}
         <button className="btn mt-1" onClick={async () => { setBusy('Synthesizing 8 demo tracks…'); try { await api.demo(); await refreshLibrary(); } catch (e) { useStore.getState().notify(String(e), 'error'); } setBusy(''); }}>Add demo tracks</button>
       </div>
 
@@ -469,6 +482,11 @@ export function Library() {
       )}
       {fix && <FixModal track={fix} onClose={() => setFix(null)} />}
       {lyr && <LyricsEditor track={lyr} onClose={() => setLyr(null)} />}
+      {spotifyImport && <SpotifyImport onClose={() => setSpotifyImport(false)} onView={(id) => {
+        setView({ kind: 'playlist', id });
+        setSort('added'); setGroup('none'); setQ(''); setBpmChip(null); setKeyMode('all'); setEnergyMin(0); setGenre('');
+        setSpotifyImport(false);
+      }} />}
     </div>
   );
 }

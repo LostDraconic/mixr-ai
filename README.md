@@ -11,15 +11,27 @@ Everything you hear comes from one deterministic DSP engine. The "AI" consists o
 (librosa, Demucs) plus a planner that scores candidate transitions. No language model is involved, and nothing is
 faked with animations.
 
-**Website and public download:** https://lostdraconic.github.io. The site source is in `website/` and is published
-to the public repo `LostDraconic/LostDraconic.github.io` by `scripts\publish-website.ps1`. Pass `-Release <version>`
-to also upload a new installer as a GitHub release. This repository, with the app source, stays private.
+**Website and public downloads:** https://lostdraconic.github.io/#download.
 
 ---
 
-## Desktop app (.exe)
+## Install the desktop app
 
-**Install:** run `MIXR-AI-Setup-0.1.0.exe` (in `desktop\dist\` after building). It installs per-user with no admin
+### macOS 15+ (Apple Silicon or Intel)
+
+1. Download the `.dmg` for your Mac. In **Apple menu → About This Mac**, an Apple chip means **Apple Silicon**
+   (`arm64`); an Intel processor means **Intel** (`x64`).
+2. Open the DMG, drag **MIXR AI** to **Applications**, eject the disk image, and open the app from Applications.
+3. If macOS blocks it, try opening the app once, then go to **System Settings → Privacy & Security → Open Anyway**.
+   The app is signed locally for Apple Silicon and is not notarized by Apple.
+
+The installer bundles the analysis engine and interface. Your data is saved in
+`~/Library/Application Support/MIXR AI/data`; music imported into your library lives in `~/Music/MIXR AI`.
+If guests can't reach song requests on the same Wi-Fi, allow MIXR's local network access when macOS prompts.
+
+### Windows 10/11 (64-bit)
+
+**Install:** run `MIXR-AI-Setup-<version>.exe` (in `desktop\dist\` after building). It installs per-user with no admin
 rights, lets you choose the folder, and adds Start-menu and desktop shortcuts. Python and Node are not needed: the
 analysis engine and interface are bundled.
 
@@ -27,10 +39,20 @@ analysis engine and interface are bundled.
   Removing that warning requires buying a code-signing certificate.
 - **Data location.** Your library, analysis cache, playlists and sets are stored in `%APPDATA%\MIXR AI\data`. They
   survive updates and uninstalls.
-- **Stems.** The desktop build uses MIXR's built-in DSP stem separation. Demucs/PyTorch (~1 GB) is not bundled; use
-  the developer setup below with `-Stems` if you want real AI stems.
-- **Keys.** `F11` toggles fullscreen and `Ctrl+Shift+F12` opens the developer tools. Exported mixes open a native
-  *Save* dialog.
+
+Both desktop builds use MIXR's built-in DSP stem separation and open a native **Save** dialog for exported mixes.
+`F11` toggles fullscreen; `Cmd+Shift+F12` (Mac) or `Ctrl+Shift+F12` (Windows) opens the developer tools.
+
+## Import a Spotify playlist
+
+In the desktop **Library**, choose **Import Spotify playlist**, paste a playlist link, and follow the Spotify
+sign-in prompt. The playlist must belong to you or list you as a collaborator. On first use, enter a Spotify
+Web API client ID and register the loopback redirect URI shown in the dialog. Spotify requires Premium to own
+a development-mode app.
+
+MIXR matches tracks against your local library. Add a free Jamendo developer client ID to also download matching
+recordings that are available for download and remix. Downloads are added as local files, and the results list
+their source and license alongside any skips. Spotify audio and previews are never downloaded.
 
 ## Song requests from the crowd
 
@@ -137,19 +159,37 @@ where the headphones play in Controllers → Sound card:
   supported. Most have a MIDI mode.
 - Standalone rekordbox/Serato *hardware locks* don't matter here: MIXR talks to the controller directly.
 
-**Build the installer yourself** (after `scripts\setup.ps1`):
+## Build and publish installers
+
+**Windows** (after `scripts\setup.ps1`):
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts\build-exe.ps1
 ```
 
-The build takes about 5 minutes and produces `desktop\dist\MIXR-AI-Setup-0.1.0.exe` (~165 MB). Add `-Portable` to
-get a single no-install `.exe` instead. Under the hood:
+The build produces `desktop\dist\MIXR-AI-Setup-<version>.exe`. Add `-Portable` to get a single no-install `.exe` instead.
+
+**macOS** (native Python 3.12 and Node.js 22 on the target Mac architecture):
+
+```sh
+bash scripts/build-dmg.sh
+bash scripts/smoke-dmg.sh arm64  # use x64 on an Intel Mac
+```
+
+The build outputs `desktop/dist/MIXR-AI-<version>-mac-<arch>.dmg`. The smoke check mounts the image, copies the
+app out, verifies its signature and architecture, and checks that it opens, analyses an M4A and plays it on a deck.
+
+Both builds use the same components:
 
 1. Vite builds the interface.
-2. PyInstaller freezes the FastAPI/librosa backend into `mixr-backend.exe` (`backend\mixr-backend.spec`).
+2. PyInstaller freezes the FastAPI/librosa backend into `mixr-backend` (`mixr-backend.exe` on Windows).
 3. electron-builder wraps both in an Electron shell (`desktop\main.js`). The shell starts the engine on a free local
-   port, waits until it is healthy, opens the window, and stops the engine when you quit.
+    port, waits until it is healthy, opens the window, and stops the engine when you quit.
+
+The **Desktop installers** workflow builds both DMGs and the Windows installer. To publish, download and extract
+its three artifacts, make sure the download links in `website/index.html` match the release, then run
+`scripts\publish-website.ps1 -Release <version> -InstallerDir <artifact-folder>` from an account with write access to
+`LostDraconic/LostDraconic.github.io`. The script uploads the installers before pushing the public site.
 
 ---
 
@@ -385,13 +425,8 @@ Legend: ✅ working and covered by automated tests · 🟡 working, with known l
 - The Demucs code path installed and was detected in development but could not *run* there, because the
   development folder was too deep (the path-length issue above). The DSP fallback was verified: its stems sum back
   to the mix within 0.015 %, and its vocal stem is 2.2× louder in vocal sections than in instrumental ones.
-- M4A/AAC analysis needs `ffmpeg` on PATH (`winget install Gyan.FFmpeg`). MP3, WAV, FLAC and OGG work without it.
-- Your music stays local. Nothing is uploaded anywhere, and no streaming services are used.
-- **Spotify is not supported, and cannot be.** Spotify's Developer Policy (section III.7) forbids any app to
-  "segue, mix, re-mix, or overlap" Spotify content, and section III.13 forbids analysing it. Its audio is also
-  DRM-protected, and MIXR does not download or circumvent streaming services. Spotify ended its DJ-software
-  integrations in 2020 for the same reason. To DJ your Spotify favourites, buy the tracks (Beatport, Bandcamp,
-  Apple Music/iTunes Store, Amazon) and add the files to MIXR.
+- Your audio files stay local. On request, playlist import reads Spotify track metadata and can look for separately
+  downloadable recordings on Jamendo. Track analysis and mixing run on your computer.
 
 ## Data locations
 - Library, analysis cache, playlists, sets and presets: `backend\data\` (SQLite `mixr.db` plus copies of your audio)

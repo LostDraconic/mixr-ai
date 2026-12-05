@@ -15,6 +15,8 @@ export interface Analysis {
 }
 
 export interface Track {
+  source_url?: string | null;
+  license_url?: string | null;
   id: number; title: string; artist: string | null; album?: string | null; genre: string | null; duration: number | null;
   filename: string; status: 'pending' | 'analyzing' | 'ready' | 'partial' | 'failed'; progress: number; stage: string | null; error: string | null;
   analysis: Analysis | null; stems_status: 'none' | 'running' | 'ready' | 'failed'; stems_kind: 'demucs' | 'dsp' | null; stems_progress: number;
