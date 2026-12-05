@@ -13,6 +13,8 @@ from typing import Callable, Optional
 import numpy as np
 import soundfile as sf
 
+from .audio_io import load_audio
+
 log = logging.getLogger("mixr.stems")
 STEMS = ["vocals", "drums", "bass", "other"]
 OUT_SR = 44100
@@ -28,8 +30,7 @@ def demucs_available() -> bool:
 
 
 def _load(path: str) -> np.ndarray:
-    import librosa
-    y, sr = librosa.load(path, sr=OUT_SR, mono=False)
+    y, _ = load_audio(path, sr=OUT_SR)
     if y.ndim == 1:
         y = np.stack([y, y])
     return y[:2]

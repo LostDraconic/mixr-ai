@@ -22,6 +22,7 @@ from fastapi.staticfiles import StaticFiles
 
 from . import analysis as an
 from . import lyrics as ly
+from . import spotify_import
 from .folders import FolderLibrary
 from . import song_requests
 from . import stems as st
@@ -85,8 +86,17 @@ def unique_path(folder: Path, stem: str, ext: str) -> Path:
 
 
 def to_recycle_bin(path: Path) -> None:
-    """Delete a file the way Explorer does (Recycle Bin on Windows), so a song deleted in MIXR can be restored."""
+    """Move a managed file to the system Trash or Recycle Bin on desktop."""
     if not path.exists():
+        return
+    if sys.platform == "darwin":
+        from Foundation import NSFileManager, NSURL
+
+        ok, _, error = NSFileManager.defaultManager().trashItemAtURL_resultingItemURL_error_(
+            NSURL.fileURLWithPath_(str(path.absolute())), None, None
+        )
+        if not ok:
+            raise OSError(str(error))
         return
     if sys.platform == "win32":
         import ctypes
@@ -150,20 +160,24 @@ def create_app(data_dir: Optional[Path] = None) -> FastAPI:
         queue_analysis(r["id"])
     S.db.x("UPDATE tracks SET stems_status='none' WHERE stems_status='running'")
 
-    def import_file(src: Path, filename: str, move: bool = False, folder: Optional[str] = None) -> dict:
+    def import_file(src: Path, filename: str, move: bool = False, folder: Optional[str] = None, metadata: Optional[dict] = None) -> dict:
         sha = sha1_of(src)
-        existing = S.db.track_by_sha(sha)
-        if existing:  # identical audio: reuse the cached analysis
-            if move:
-                src.unlink(missing_ok=True)
-            if folder:  # added while viewing a playlist: put the existing song in it
-                S.lib_sync.link_into(existing["id"], folder)
-                S.lib_sync.scan()
-            return {**S.db.track_json(existing, with_analysis=False), "duplicate": True}
-        ext = Path(filename).suffix.lower()
-        # songs live in the music folder under their own names, so they can be managed in File Explorer
-        dest = unique_path(S.music / folder if folder else S.music, Path(filename).stem, ext)
+        meta = read_tags(src)
+        if meta["title"] == src.stem.replace("_", " ").title():
+            meta["title"] = Path(filename).stem.replace("_", " ").strip()
+        if metadata:
+            meta.update(metadata)
         with S.sync_lock:
+            existing = S.db.track_by_sha(sha)
+            if existing:  # identical audio: reuse the cached analysis
+                if move:
+                    src.unlink(missing_ok=True)
+                if folder:  # added while viewing a playlist: put the existing song in it
+                    S.lib_sync.link_into(existing["id"], folder)
+                    S.lib_sync.scan()
+                return {**S.db.track_json(existing, with_analysis=False), "duplicate": True}
+            # Songs live in the music folder under their own names. Keep the scan out until the row exists.
+            dest = unique_path(S.music / folder if folder else S.music, Path(filename).stem, Path(filename).suffix.lower())
             dest.parent.mkdir(parents=True, exist_ok=True)
             if move:
                 shutil.move(str(src), dest)
@@ -171,13 +185,10 @@ def create_app(data_dir: Optional[Path] = None) -> FastAPI:
                 shutil.copyfile(src, dest)
             st_ = dest.stat()
             S.db.x("INSERT OR REPLACE INTO files (path, sha1, size, mtime) VALUES (?,?,?,?)", (str(dest), sha, st_.st_size, st_.st_mtime))
-        meta = read_tags(dest)
-        if meta.get("title") == dest.stem.replace("_", " ").title():
-            meta["title"] = Path(filename).stem.replace("_", " ").strip()
-        tid = S.db.add_track(sha, str(dest), filename, meta)
-        queue_analysis(tid)
-        if folder:
-            S.lib_sync.scan()
+            tid = S.db.add_track(sha, str(dest), filename, meta)
+            queue_analysis(tid)
+            if folder:
+                S.lib_sync.scan()
         return S.db.track_json(S.db.track(tid), with_analysis=False)
 
     # ---- music folder sync: File Explorer is a first-class way to manage the library
@@ -280,19 +291,25 @@ def create_app(data_dir: Optional[Path] = None) -> FastAPI:
 
     @app.post("/api/library/open")
     def library_open():
-        """Open the music folder in File Explorer (desktop only)."""
-        if sys.platform != "win32":
-            raise HTTPException(501, "only on Windows")
-        os.startfile(str(S.music))  # noqa: S606 - opens Explorer on the user's own folder
+        """Open the music folder in the desktop file manager."""
+        if sys.platform == "darwin":
+            subprocess.run(["/usr/bin/open", str(S.music.absolute())], check=True)
+        elif sys.platform == "win32":
+            os.startfile(str(S.music))  # noqa: S606 - opens Explorer on the user's own folder
+        else:
+            raise HTTPException(501, "only on macOS and Windows")
         return {"ok": True, "path": str(S.music)}
 
     @app.post("/api/tracks/{tid}/reveal")
     def reveal(tid: int):
-        """Show one song's file selected in File Explorer."""
+        """Show one song's file in Finder or Explorer."""
         row = get_row(tid)
-        if sys.platform != "win32":
-            raise HTTPException(501, "only on Windows")
-        subprocess.Popen(["explorer", "/select,", str(Path(row["path"]))])
+        if sys.platform == "darwin":
+            subprocess.run(["/usr/bin/open", "-R", str(Path(row["path"]).absolute())], check=True)
+        elif sys.platform == "win32":
+            subprocess.Popen(["explorer", "/select,", str(Path(row["path"]))])
+        else:
+            raise HTTPException(501, "only on macOS and Windows")
         return {"ok": True}
 
     @app.get("/api/health")
@@ -355,17 +372,17 @@ def create_app(data_dir: Optional[Path] = None) -> FastAPI:
     @app.delete("/api/tracks/{tid}")
     def delete_track(tid: int):
         row = get_row(tid)
-        S.db.x("DELETE FROM playlist_tracks WHERE track_id=?", (tid,))
-        S.db.x("DELETE FROM tracks WHERE id=?", (tid,))
-        S.db.x("DELETE FROM lyrics WHERE track_id=?", (tid,))
         p = Path(row["path"])
-        # songs in the music folder go to the Recycle Bin (every folder it is in); demo files are simply removed
-        if S.lib_sync.managed(p):
-            with S.sync_lock:
+        # Move every managed copy to the Trash before removing the track record.
+        with S.sync_lock:
+            if S.lib_sync.managed(p):
                 S.lib_sync.delete_track_files(row["sha1"])
                 to_recycle_bin(p)
-        else:
-            p.unlink(missing_ok=True)
+            else:
+                p.unlink(missing_ok=True)
+            S.db.x("DELETE FROM playlist_tracks WHERE track_id=?", (tid,))
+            S.db.x("DELETE FROM tracks WHERE id=?", (tid,))
+            S.db.x("DELETE FROM lyrics WHERE track_id=?", (tid,))
         shutil.rmtree(S.stems / row["sha1"], ignore_errors=True)
         return {"ok": True}
 
@@ -526,6 +543,8 @@ def create_app(data_dir: Optional[Path] = None) -> FastAPI:
             log.exception("could not start the request page")
 
     # ---- playlists
+    spotify_import.mount(app, S, import_file)
+
     @app.get("/api/playlists")
     def playlists():
         return S.db.playlists()
