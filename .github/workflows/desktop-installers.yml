@@ -49,6 +49,61 @@ jobs:
           if-no-files-found: error
           compression-level: 0
 
+  publish-website:
+    name: Publish public website
+    needs: [mac, windows]
+    if: github.repository == 'LostDraconic/mixr-ai' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    concurrency:
+      group: public-website
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check publishing configuration and source revision
+        id: publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WEBSITE_PUBLISH_TOKEN: ${{ secrets.WEBSITE_PUBLISH_TOKEN }}
+        run: |
+          if [[ -z "$WEBSITE_PUBLISH_TOKEN" ]]; then
+            echo '::warning::Website publishing is disabled until WEBSITE_PUBLISH_TOKEN is configured.'
+            exit 0
+          fi
+          main_sha=$(gh api "repos/$GITHUB_REPOSITORY/branches/main" --jq .commit.sha)
+          if [[ "$main_sha" == "$GITHUB_SHA" ]]; then
+            echo 'enabled=true' >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/setup-node@v4
+        if: steps.publish.outputs.enabled == 'true'
+        with:
+          node-version: 22
+      - name: Build browser app
+        if: steps.publish.outputs.enabled == 'true'
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run build:web
+      - uses: actions/download-artifact@v4
+        if: steps.publish.outputs.enabled == 'true'
+        with:
+          pattern: MIXR-AI-*
+          merge-multiple: true
+          path: installers
+      - uses: actions/checkout@v4
+        if: steps.publish.outputs.enabled == 'true'
+        with:
+          repository: LostDraconic/LostDraconic.github.io
+          ref: main
+          path: public-site
+          token: ${{ secrets.WEBSITE_PUBLISH_TOKEN }}
+      - name: Publish installers and deploy website
+        if: steps.publish.outputs.enabled == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.WEBSITE_PUBLISH_TOKEN }}
+        run: bash scripts/publish-website.sh installers public-site
+
   windows:
     name: Windows installer
     runs-on: windows-2022
