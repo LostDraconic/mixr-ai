@@ -190,10 +190,17 @@ Both builds use the same components:
 3. electron-builder wraps both in an Electron shell (`desktop\main.js`). The shell starts the engine on a free local
     port, waits until it is healthy, opens the window, and stops the engine when you quit.
 
-The **Desktop installers** workflow builds both DMGs and the Windows installer. To publish, download and extract
-its three artifacts, make sure the download links in `website/index.html` match the release, then run
-`scripts\publish-website.ps1 -Release <version> -InstallerDir <artifact-folder>` from an account with write access to
-`LostDraconic/LostDraconic.github.io`. The script uploads the installers before pushing the public site.
+The **Desktop installers** workflow builds both DMGs and the Windows installer. After all three builds pass on
+`main`, it publishes the installers to `LostDraconic/LostDraconic.github.io`, checks that each download works
+without signing in, and updates the public landing page and browser app. Update `desktop/package.json`'s version
+when shipping a new desktop build. Existing published installers for the same version are kept; website and
+browser-app changes can still go live without a desktop version bump.
+
+One-time setup: add an Actions secret named `WEBSITE_PUBLISH_TOKEN` in `LostDraconic/mixr-ai`. Use a fine-grained
+personal access token scoped to `LostDraconic/LostDraconic.github.io` with **Contents: Read and write**, issued by
+an account allowed to push to its `main` branch. The public repository must publish Pages from `main` at the
+repository root. Without the secret, CI still builds the installers and skips publishing. After adding it, run
+**Desktop installers** manually on `main` to publish the current version.
 
 ---
 
